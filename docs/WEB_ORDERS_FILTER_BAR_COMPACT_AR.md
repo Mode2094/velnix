@@ -171,3 +171,16 @@ SHA-256 `1581c712ddaef3158ab528b7220bbe441e09c4c05874efe351cb0308a0656ad4`
   «من تاريخ / إلى تاريخ / تأكيد الفترة» داخل الخلية الضيقة **دون أي تمرير أفقي**.
 - لقطات: `build/qa/orders-filters/tworow-{1600,1440,1280,1152}.png` و`custom-date-1152.png`
   (غير متتبَّعة).
+
+### النشر والتحقق المباشر (`e0d6f6d`)
+- نُشر **الويب فقط** (`scripts/maintenance.sh off` → `--only hosting`) ونجح تحقّق الإنتاج.
+- بصمة الملف الحي `main.dart.js`:
+  `bb8ceabe6553dcccd816d4333ffb22ba957bb965f83c762ef23a8ac4778c7b45` (مطابقة تمامًا للبناء المحلي).
+- تحقّق مباشر على `https://velnix-6c1a2.web.app` (بلا اعتراض أي طلب، `liveFilesServed = 0`) عند
+  1600/1440/1280/1152: **صفّان** للفلاتر (بلا تمرير أفقي)، الصف الأول 10/10 قوائم، الصف الثاني
+  9/9 حقول، ولا فلتر مفقود. اختبار «الفترة المخصصة» عند 1152px: ظهر «تأكيد الفترة/مسح» داخل
+  الخلية الضيقة بلا تمرير أفقي. التقرير: `build/qa/orders-filters/live-tworow-report.json`؛
+  اللقطات: `build/qa/orders-filters/live-tworow-{1600,1440,1280,1152}.png`.
+- CI لـ`e0d6f6d` (تشغيل `47138981327`): flutter ✅ / android ✅ / emulator-ui ✅؛ وظيفة
+  `firebase` تفشل فقط عند `npm audit --omit=dev --audit-level=high` (فشل قائم مسبقًا لا علاقة
+  له بهذا التغيير).
