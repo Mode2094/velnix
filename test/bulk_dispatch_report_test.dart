@@ -58,14 +58,14 @@ void main() {
       );
     });
 
-    test('uncertain and the transport/timeout codes need review', () {
+    test('uncertain and transport/timeout codes are unknown, not failures', () {
       expect(
         bulkDispatchOutcome({'id': 'a', 'ok': false, 'uncertain': true}),
-        BulkDispatchOutcome.needsReview,
+        BulkDispatchOutcome.unknown,
       );
       expect(
         bulkDispatchOutcome({'id': 'b', 'ok': false, 'code': 'unavailable'}),
-        BulkDispatchOutcome.needsReview,
+        BulkDispatchOutcome.unknown,
       );
       expect(
         bulkDispatchOutcome({
@@ -73,7 +73,29 @@ void main() {
           'ok': false,
           'code': 'deadline-exceeded',
         }),
+        BulkDispatchOutcome.unknown,
+      );
+    });
+
+    test('an order that is now needs_review or already sent is classified', () {
+      expect(
+        bulkDispatchOutcome({
+          'id': 'a',
+          'ok': false,
+          'uncertain': true,
+          'currentState': 'needs_review',
+        }),
         BulkDispatchOutcome.needsReview,
+      );
+      expect(
+        bulkDispatchOutcome({
+          'id': 'b',
+          'ok': false,
+          'uncertain': true,
+          'currentState': 'sent',
+        }),
+        BulkDispatchOutcome.success,
+        reason: 'a later read-only reconciliation confirms the creation',
       );
     });
   });
@@ -102,7 +124,7 @@ void main() {
       );
       expect(
         bulkDispatchReason({'id': 'a', 'ok': false, 'code': 'unavailable'}),
-        contains('غير مؤكدة'),
+        contains('لم تصل نتيجة مؤكدة'),
       );
     });
 
@@ -118,7 +140,7 @@ void main() {
     });
   });
 
-  test('bulkDispatchRows drops successes and enriches serial + company', () {
+  test('bulkDispatchRows lists every order and enriches serial + company', () {
     final rows = bulkDispatchRows(
       [
         {'id': '1', 'ok': true},
@@ -133,12 +155,25 @@ void main() {
       {'1': order('1'), '2': order('2'), '3': order('3')},
       const {},
     );
-    expect(rows.length, 2, reason: 'a confirmed success is never listed');
-    expect(rows.first.orderNumber, 'VNX-0002');
-    expect(rows.first.company, 'أرامكس');
-    expect(rows.first.outcome, BulkDispatchOutcome.failed);
-    expect(rows.first.reason, 'الشركة غير مفعلة');
-    expect(rows.last.outcome, BulkDispatchOutcome.needsReview);
+    expect(rows.length, 3, reason: 'the operator sees every selected order');
+    expect(rows.first.orderNumber, 'VNX-0001');
+    expect(rows.first.outcome, BulkDispatchOutcome.success);
+    expect(rows[1].orderNumber, 'VNX-0002');
+    expect(rows[1].company, 'أرامكس');
+    expect(rows[1].outcome, BulkDispatchOutcome.failed);
+    expect(rows[1].reason, 'الشركة غير مفعلة');
+    expect(rows.last.outcome, BulkDispatchOutcome.unknown);
+  });
+
+  test('a Click creation is not described as carrier-accepted', () {
+    expect(
+      bulkDispatchSuccessReason({'clickAcceptanceState': 'awaiting_approval'}),
+      contains('بانتظار الاعتماد'),
+    );
+    expect(
+      bulkDispatchSuccessReason({'clickAcceptanceState': 'accepted'}),
+      'تم اعتماد الشحنة لدى Click',
+    );
   });
 
   test('bulkReportCsv has a BOM, a header and one row per non-success', () {
@@ -161,7 +196,7 @@ void main() {
     );
     expect(csv.startsWith('\uFEFF'), isTrue);
     expect(csv, contains('رقم الطلب'));
-    expect(csv, contains('سبب المشكلة'));
+    expect(csv, contains('السبب'));
     expect(csv, contains('VNX-0002'));
     expect(csv, contains('فشل مؤكد'));
   });
@@ -253,7 +288,7 @@ void main() {
       expect(find.text('رقم الطلب'), findsOneWidget);
       expect(find.text('شركة التوصيل'), findsOneWidget);
       expect(find.text('النتيجة'), findsOneWidget);
-      expect(find.text('سبب المشكلة'), findsOneWidget);
+      expect(find.text('السبب'), findsOneWidget);
       // Real per-order rows, never a guessed reason.
       expect(find.text('VNX-0001'), findsOneWidget);
       expect(find.text('رقم الهاتف غير صالح'), findsOneWidget);
@@ -405,7 +440,7 @@ void main() {
       gate.complete();
       await tester.pumpAndSettle();
       expect(
-        find.text('تم إرسال جميع الطلبات بنجاح إلى شركة التوصيل'),
+        find.text('تم تأكيد إنشاء جميع الشحنات لدى شركة التوصيل'),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);
@@ -461,10 +496,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('تم إرسال جميع الطلبات بنجاح إلى شركة التوصيل'),
+      find.text('تم تأكيد إنشاء جميع الشحنات لدى شركة التوصيل'),
       findsOneWidget,
     );
-    expect(find.text('تم إرسال 2 من أصل 2 طلبًا.'), findsOneWidget);
+    expect(
+      find.text(
+        'تم تأكيد إنشاء 2 شحنة من أصل 2 طلبًا. حالة الاعتماد الفعلية تظهر داخل تفاصيل كل طلب.',
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

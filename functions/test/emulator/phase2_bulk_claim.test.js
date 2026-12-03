@@ -131,7 +131,9 @@ test('bulkDispatch returns a durable per-order result row for the client report'
   assert.equal(row.id,id);
   assert.equal(row.ok,true,'a confirmed success is the only ok:true row');
   assert.equal(row.uncertain,false);
-  assert.ok(row.trackingNumber,'the success row carries the tracking number');
+  assert.equal(row.trackingNumber,null,'Click returns no tracking number; none is invented');
+  assert.equal(row.shippingStatus,'awaitingPickup');
+  assert.equal(row.clickAcceptanceState,'awaiting_approval');
 });
 
 test('a refused dispatch yields a definite failure row, never a success or uncertain',async()=>{

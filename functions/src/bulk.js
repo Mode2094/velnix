@@ -173,6 +173,43 @@ module.exports = ({db,auth,FieldValue,requireAuth,currentActor,audit,fail,requir
     return crypto.createHash('sha256').update(sorted.join('|')).digest('hex');
   }
 
+  // Merges the CURRENT order state into durable result rows. A previously
+  // uncertain send that has since been reconciled to `sent` becomes a confirmed
+  // success, and an order still awaiting review shows its real stored reason.
+  // Definite failures are never upgraded: only an `uncertain` attempt can be
+  // resolved by a later read-only reconciliation.
+  async function enrichResults(results){
+    if(!results.length)return results;
+    const snapshots=await db.getAll(...results.map(r=>db.doc('orders/'+r.id)));
+    const byId=new Map(snapshots.filter(s=>s.exists).map(s=>[s.id,s.data()]));
+    for(const r of results){
+      const o=byId.get(r.id);
+      if(!o)continue;
+      r.orderNumber=o.orderNumber||null;
+      r.currentState=o.dispatchState||'idle';
+      r.shippingStatus=o.shippingStatus||null;
+      r.clickAcceptanceState=o.clickAcceptanceState||null;
+      r.currentReason=typeof o.syncError==='string'?o.syncError:null;
+      if(r.uncertain===true){
+        if(o.dispatchState==='sent'&&o.deliveryAccepted===true){
+          r.ok=true;r.uncertain=false;r.resolved=true;r.code=null;r.message='';
+        }else if(o.dispatchState==='needs_review'&&r.currentReason){
+          r.message=r.currentReason;
+        }
+      }
+    }
+    return results;
+  }
+  function countResults(results){
+    let succeeded=0,failed=0,uncertain=0;
+    for(const r of results){
+      if(r.ok===true)succeeded++;
+      else if(r.uncertain===true)uncertain++;
+      else failed++;
+    }
+    return {succeeded,failed,uncertain};
+  }
+
   // Runs (or resumes) a durable bulk dispatch. The CLIENT creates the
   // operationId and passes it in. Each order is CLAIMED atomically before any
   // external call, so two concurrent calls with the same operation/order can
@@ -263,7 +300,7 @@ module.exports = ({db,auth,FieldValue,requireAuth,currentActor,audit,fail,requir
     }
     // Aggregates are computed from the DURABLE results, never from claims.
     const all=await resultsRef.get();
-    let succeeded=0,failed=0,uncertain=0,claimed=0,remaining=0;
+    let claimed=0;
     // Per-order final rows for the client's report/progress. Only a finalized
     // result is included; a live `claimed` row is not (it is still running).
     // The client must never treat an HTTP 2xx as an acceptance — this row is
@@ -272,15 +309,14 @@ module.exports = ({db,auth,FieldValue,requireAuth,currentActor,audit,fail,requir
     for(const d of all.docs){
       const v=d.data();
       if(v.state==='claimed'){claimed++;continue;}
-      if(v.ok===true)succeeded++;
-      else if(v.uncertain===true)uncertain++;
-      else failed++; // definite, non-retryable-by-UI failure only
       results.push({id:v.id,ok:v.ok===true,uncertain:v.uncertain===true,
         code:v.code||null,message:typeof v.message==='string'?v.message:'',trackingNumber:v.trackingNumber||null});
     }
+    await enrichResults(results);
+    const {succeeded,failed,uncertain}=countResults(results);
     const total=ids.length;
     const finalized=succeeded+failed+uncertain;
-    remaining=Math.max(0,total-finalized);
+    const remaining=Math.max(0,total-finalized);
     // Only "finished" when every order has a final result AND no live claim bars.
     const finished=pending===0&&claimed===0&&remaining===0;
     const status=finished?'finished':'partial';
@@ -321,11 +357,8 @@ module.exports = ({db,auth,FieldValue,requireAuth,currentActor,audit,fail,requir
     // Split final results from orders that are still claimed (in progress).
     const results=[];const claimed=[];
     for(const x of resultsSnap.docs){const v=x.data();if(v.state==='claimed')claimed.push({id:v.id,vendorStarted:v.vendorStarted===true});else results.push(v);}
-    const succeeded=results.filter(r=>r.ok===true).length;
-    const uncertain=results.filter(r=>r.uncertain===true).length;
-    // Uncertain is a final-but-not-retryable outcome; it must never be counted
-    // as a definite failure that a UI could offer to re-send.
-    const failed=results.filter(r=>r.ok!==true&&r.uncertain!==true).length;
+    await enrichResults(results);
+    const {succeeded,failed,uncertain}=countResults(results);
     const total=(d.ids||[]).length;
     const remaining=Math.max(0,total-(succeeded+failed+uncertain));
     const finished=claimed.length===0&&remaining===0&&d.status==='finished';

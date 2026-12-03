@@ -68,6 +68,16 @@ function isApiConfirmed(value) {
   return CONFIRMED_API_STATES.has(value);
 }
 
+// A shipment that Click has only accepted into "قيد انتظار الموافقة" exists but
+// is NOT yet approved/operationally accepted. Any later forward state means
+// Click has moved it past that gate. Unknown/absent stays unknown: creation is
+// never presented as acceptance.
+function acceptanceStateForShipping(value) {
+  if (value === 'awaitingPickup') return 'awaiting_approval';
+  if (!SHIPPING_STATUSES.includes(value)) return 'unknown';
+  return 'accepted';
+}
+
 module.exports = {
   SHIPPING_STATUSES,
   SHIPPING_LABELS,
@@ -76,4 +86,5 @@ module.exports = {
   shippingStatus,
   isExceptionStatus,
   isApiConfirmed,
+  acceptanceStateForShipping,
 };

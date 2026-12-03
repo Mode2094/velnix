@@ -20,3 +20,29 @@ test('twelve client business states stay separate from preparation and never man
 test('external codes and unknown states cannot pass as canonical business states',()=>{
   for(const value of [1,'1','shipping','partial',null,{},'__proto__'])assert.equal(shippingStatus(value),null);
 });
+test('creation is not acceptance: awaitingPickup is awaiting_approval, later states are accepted',()=>{
+  const {acceptanceStateForShipping}=require('../src/shipping_status');
+  assert.equal(acceptanceStateForShipping('awaitingPickup'),'awaiting_approval');
+  for(const state of SHIPPING_STATUSES.filter(s=>s!=='awaitingPickup'))assert.equal(acceptanceStateForShipping(state),'accepted',state);
+  for(const value of [null,undefined,'','unknown','__proto__'])assert.equal(acceptanceStateForShipping(value),'unknown',String(value));
+});
+test('a cancelled order with an active carrier shipment raises a derived review warning without changing status',()=>{
+  const user={id:'gm',active:true,role:'generalManager',permissions:[]};
+  const source={createdBy:'owner',status:'cancelled',dispatchState:'sent',deliveryAccepted:true,companyId:'click',shippingStatus:'awaitingPickup',shippingStatusSource:'click_api',amountMinor:12345};
+  const dto=orderForUser(user,{id:'order',data:()=>source});
+  assert.equal(dto.status,'cancelled','the internal status is preserved');
+  assert.equal(dto.dispatchState,'sent','the shipment-exists dispatch state is preserved');
+  assert.equal(dto.carrierAttention.kind,'cancelled_with_active_shipment');
+  assert.match(dto.carrierAttention.message,/راجع البوابة/);
+  const closed=orderForUser(user,{id:'order',data:()=>({...source,shippingStatus:'cancelled'})});
+  assert.equal(closed.carrierAttention,null,'a carrier-cancelled shipment needs no warning');
+  const notCancelled=orderForUser(user,{id:'order',data:()=>({...source,status:'ready'})});
+  assert.equal(notCancelled.carrierAttention,null);
+});
+test('acceptance and verification are exposed separately from deliveryAccepted',()=>{
+  const user={id:'gm',active:true,role:'generalManager',permissions:[]};
+  const dto=orderForUser(user,{id:'order',data:()=>({createdBy:'owner',status:'dispatched',dispatchState:'sent',deliveryAccepted:true,shippingStatus:'awaitingPickup',clickAcceptanceState:'awaiting_approval',clickSyncState:'ok',dispatchReviewReason:null,amountMinor:1})});
+  assert.equal(dto.dispatchState,'sent');
+  assert.equal(dto.clickAcceptanceState,'awaiting_approval');
+  assert.equal(dto.clickSyncState,'ok');
+});

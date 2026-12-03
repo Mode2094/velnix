@@ -492,12 +492,22 @@ class _LiveOrderJourneyState extends State<LiveOrderJourney> {
     final isClick =
         o['companyProvider'] == 'click_delivery_v1' || companyId != null;
     if (dispatchState == 'needs_review') {
-      return const _JourneyPlan(
-        stageLabel: 'بانتظار تأكيد شركة التوصيل',
-        nextStep: 'جارٍ التحقق من نتيجة الإرسال',
-        detail:
-            'تمت محاولة إرسال الطلب، لكن لم يصل تأكيد نهائي من شركة التوصيل. '
-            'يجري التحقق من النتيجة، ولا يلزم إعادة الإرسال.',
+      final manualReview =
+          o['clickSyncState'] == 'manual_review' ||
+          (o['dispatchReviewReason']?.toString().startsWith('verification_') ??
+              false);
+      final reason = o['syncError']?.toString().trim();
+      return _JourneyPlan(
+        stageLabel: manualReview
+            ? 'تحتاج مراجعة يدوية'
+            : 'بانتظار تأكيد شركة التوصيل',
+        nextStep: manualReview
+            ? 'راجع بوابة شركة التوصيل واربط الشحنة'
+            : 'جارٍ التحقق من نتيجة الإرسال',
+        detail: reason != null && reason.isNotEmpty
+            ? '$reason لا تُعِد الإرسال قبل التحقق.'
+            : 'تمت محاولة إرسال الطلب، لكن لم يصل تأكيد نهائي من شركة التوصيل. '
+                  'يجري التحقق من النتيجة، ولا يلزم إعادة الإرسال.',
         action: _JourneyAction.reviewDispatch,
         buttonLabel: '',
         icon: Icons.hourglass_top_outlined,
@@ -514,8 +524,44 @@ class _LiveOrderJourneyState extends State<LiveOrderJourney> {
       );
     }
     if (dispatchState == 'sent' || state == 'dispatched') {
+      final acceptance = o['clickAcceptanceState']?.toString();
+      if (acceptance == 'awaiting_approval') {
+        return const _JourneyPlan(
+          stageLabel: 'الشحنة لدى Click — بانتظار الاعتماد',
+          nextStep: 'بانتظار اعتماد Click',
+          detail:
+              'تم إنشاء الشحنة لدى Click، لكنها ما زالت «قيد انتظار الموافقة» ولم تُعتمد بعد. '
+              'لا تُعِد الإرسال؛ ستُحدَّث الحالة تلقائيًا من Click.',
+          action: _JourneyAction.track,
+          buttonLabel: '',
+          icon: Icons.hourglass_top_outlined,
+        );
+      }
+      if (acceptance == 'accepted') {
+        return const _JourneyPlan(
+          stageLabel: 'تم اعتماد الشحنة لدى Click',
+          nextStep: 'تتبع الشحنة',
+          detail:
+              'تجاوزت الشحنة مرحلة الاعتماد لدى Click؛ تابع حالتها من قسم التتبع.',
+          action: _JourneyAction.track,
+          buttonLabel: '',
+          icon: Icons.local_shipping_outlined,
+        );
+      }
+      if (acceptance == 'unknown') {
+        return const _JourneyPlan(
+          stageLabel: 'تم إنشاء الشحنة — الحالة غير مؤكدة',
+          nextStep: 'مزامنة حالة الشحنة',
+          detail:
+              'تم إنشاء الشحنة بتأكيد من رد Click، لكن حالتها الحالية لم تُقرأ بعد. '
+              'لا تُعِد الإرسال؛ استخدم «مزامنة الحالة» أو انتظر التحقق التلقائي.',
+          action: _JourneyAction.track,
+          buttonLabel: '',
+          icon: Icons.help_outline,
+        );
+      }
       return const _JourneyPlan(
-        stageLabel: 'تم إرسال الشحنة بنجاح',
+        stageLabel: 'تم تأكيد الإرسال',
         nextStep: 'تتبع الشحنة',
         detail: 'تم إرسال الشحنة؛ لا يمكن إعادة الإرسال أو تغيير الشركة.',
         action: _JourneyAction.track,

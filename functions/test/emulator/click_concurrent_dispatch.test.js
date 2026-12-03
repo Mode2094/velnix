@@ -58,7 +58,7 @@ test('two concurrent direct dispatches of the same order reach Click exactly onc
   // Release the carrier call and let the real sender finish.
   sendRelease();
   const firstResult=await first;
-  assert.equal(firstResult.trackingNumber,'TRK-CONCURRENT-1');
+  assert.equal(firstResult.trackingNumber,null,'Click returns no tracking number and none is invented');
 
   const data=(await ref.get()).data();
   assert.equal(data.dispatchState,'sent');

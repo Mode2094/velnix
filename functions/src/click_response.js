@@ -169,6 +169,107 @@ function clickNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+/*
+ * Forward progress order for the confirmed Click labels. `Status_Date` is a
+ * date-only value, so two different states on the same day are normal. This
+ * order lets the sync accept a genuine same-day forward move instead of
+ * discarding it as a conflict, while still refusing a backwards move.
+ */
+const CLICK_STATUS_PROGRESS = Object.freeze({
+  awaitingPickup: 0,
+  carrierWarehouse: 1,
+  outForDelivery: 2,
+  delivered: 3,
+});
+
+// Side/terminal states that may legitimately occur on the same day even though
+// they are not a simple forward step (deferral, cancellation, returns).
+const CLICK_SIDE_STATUSES = Object.freeze(new Set([
+  'deferred', 'cancelled', 'partiallyDelivered',
+  'returned', 'partiallyReturned', 'returnedWarehouse',
+  'inShippingToSender', 'clientReceivedReturn',
+]));
+
+const CLICK_FORWARD_STATUSES = Object.freeze(new Set(['awaitingPickup', 'carrierWarehouse', 'outForDelivery']));
+const CLICK_TERMINAL_STATUSES = Object.freeze(new Set(['delivered', 'cancelled']));
+
+/*
+ * Decides whether a read-only getorder status may replace the stored one.
+ * Evidence rules:
+ *  - the first API status always wins over manual/legacy data;
+ *  - an older Status_Date is stale;
+ *  - an equal Status_Date is NOT a conflict by itself: Click only gives a date,
+ *    so a same-day forward transition is accepted (this was the VNX-000003
+ *    bug), and a same-day cancellation/deferral/return is accepted;
+ *  - a terminal state never silently regresses to an earlier forward state;
+ *  - anything else is left untouched and audited as a conflict.
+ */
+function resolveClickStatusTransition({currentSource, currentStatus, currentMs, incomingStatus, incomingMs}) {
+  if (currentSource !== 'click_api') return {apply: true, reason: 'first_api_status'};
+  if (!CLICK_STATUS_PROGRESS.hasOwnProperty(incomingStatus) && !CLICK_SIDE_STATUSES.has(incomingStatus)) {
+    return {apply: false, reason: 'unknown_status'};
+  }
+  if (incomingMs === null || incomingMs === undefined) {
+    return currentStatus === incomingStatus
+      ? {apply: true, reason: 'same_status_without_date'}
+      : {apply: false, reason: 'missing_status_date'};
+  }
+  if (Number.isFinite(currentMs) && incomingMs < currentMs) return {apply: false, reason: 'stale_status'};
+  if (Number.isFinite(currentMs) && incomingMs === currentMs && currentStatus !== incomingStatus) {
+    if (CLICK_TERMINAL_STATUSES.has(currentStatus)) return {apply: false, reason: 'terminal_regression'};
+    const from = CLICK_STATUS_PROGRESS[currentStatus];
+    const to = CLICK_STATUS_PROGRESS[incomingStatus];
+    if (Number.isInteger(from) && Number.isInteger(to) && to > from) {
+      return {apply: true, reason: 'same_day_forward'};
+    }
+    if (CLICK_SIDE_STATUSES.has(incomingStatus)) return {apply: true, reason: 'same_day_exception'};
+    return {apply: false, reason: 'status_conflict'};
+  }
+  // A terminal state may still receive a later terminal/side correction (e.g.
+  // delivered -> returned). It must not fall back to an earlier forward state.
+  if (CLICK_TERMINAL_STATUSES.has(currentStatus) && CLICK_FORWARD_STATUSES.has(incomingStatus) && currentStatus !== incomingStatus) {
+    return {apply: false, reason: 'terminal_regression'};
+  }
+  return {apply: true, reason: 'newer_status'};
+}
+
+/*
+ * Classifies a failed getorder read without claiming what Click meant. A 400 is
+ * a deterministic request rejection for this payload, NOT evidence that the
+ * shipment was deleted and NOT a network outage. The distinction drives the
+ * bounded retry policy: deterministic failures stop quickly, transient ones
+ * back off and stop after the cap.
+ */
+function classifyGetOrderFailure(status, json) {
+  const app = applicationError(json);
+  const bare = json && typeof json === 'object' && typeof json.error === 'string' && json.error.trim() ? json.error.trim() : null;
+  const message = (app && app.Message) || bare || null;
+  if (status === 401) return {kind: 'auth', retryable: false, reason: 'http_401', message};
+  if (status === 400 || status === 404 || status === 409 || status === 422) {
+    return {kind: 'rejected', retryable: false, reason: `http_${status}`, message};
+  }
+  if (status === 408 || status === 425 || status === 429 || status >= 500) {
+    return {kind: 'transient', retryable: true, reason: `http_${status}`, message};
+  }
+  return {kind: 'transient', retryable: true, reason: `http_${status}`, message};
+}
+
+// Bounded verification policy. `failures` is the count BEFORE this attempt.
+// Deterministic rejections are retried once (a provider hiccup is possible),
+// authentication failures stop immediately, and transient errors stop after
+// eight attempts. After the cap the order is handed to a human with a clear
+// reason and the automatic sweep is stopped (`nextClickSyncAt = null`).
+const CLICK_SYNC_MAX_TRANSIENT = 8;
+const CLICK_SYNC_MAX_REJECTED = 2;
+const CLICK_SYNC_MAX_STATUS = 3;
+function nextClickSyncDecision({failures, kind}) {
+  const attempts = (Number.isSafeInteger(failures) ? failures : 0) + 1;
+  if (kind === 'auth') return {attempts, stop: true, state: 'manual_review', reason: 'auth_failed'};
+  if (kind === 'rejected') return {attempts, stop: attempts >= CLICK_SYNC_MAX_REJECTED, state: attempts >= CLICK_SYNC_MAX_REJECTED ? 'manual_review' : 'retrying', reason: 'lookup_rejected'};
+  if (kind === 'status') return {attempts, stop: attempts >= CLICK_SYNC_MAX_STATUS, state: attempts >= CLICK_SYNC_MAX_STATUS ? 'manual_review' : 'retrying', reason: 'unknown_status'};
+  return {attempts, stop: attempts >= CLICK_SYNC_MAX_TRANSIENT, state: attempts >= CLICK_SYNC_MAX_TRANSIENT ? 'manual_review' : 'retrying', reason: 'transient'};
+}
+
 /**
  * Parses only the fields confirmed in the real getorder response. It never
  * assigns a financial meaning to the raw amounts and never invents a status
@@ -211,5 +312,12 @@ module.exports = {
   CLICK_STATUS_LABELS,
   CLIENT_SHIPPING_VOCABULARY,
   PORTAL_STATUS_VOCABULARY,
+  CLICK_STATUS_PROGRESS,
+  CLICK_TERMINAL_STATUSES,
+  resolveClickStatusTransition,
+  classifyGetOrderFailure,
+  nextClickSyncDecision,
+  CLICK_SYNC_MAX_TRANSIENT,
+  CLICK_SYNC_MAX_REJECTED,
   parseClickOrderResponse,
 };

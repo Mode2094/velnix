@@ -2,8 +2,20 @@
 const {can,canEditOrder,allowedTransition,STATUSES,dispatchBlocked,canResolveDispatch,correctionTargets,CARRIER_DELETION_STATES,canManageCarrierDeletion}=require('./policy');
 const {shippingStatus,isApiConfirmed,isExceptionStatus}=require('./shipping_status');
 const safeDate=v=>v?.toDate?.()?.toISOString?.() ?? null;
+// A non-blocking operational warning derived from two independent facts. It
+// never changes either one: the internal status stays the store's accounting
+// state and the carrier shipment stays whatever Click reports.
+function carrierAttention(o,internal){
+  if(internal==='cancelled'&&o.deliveryAccepted===true){
+    const stage=o.shippingStatus;
+    const closed=['cancelled','returned','partiallyReturned','returnedWarehouse','clientReceivedReturn'].includes(stage);
+    if(!closed)return {kind:'cancelled_with_active_shipment',message:'الطلب ملغي داخليًا لكن شحنة شركة التوصيل ما زالت نشطة. راجع البوابة وألغِ الشحنة يدويًا إن لزم؛ لن يُلغى شيء تلقائيًا.'};
+  }
+  return null;
+}
 function publicOrder(d) {
   const o=d.data();
+  const internal=require('./policy').internalStatusOf(o);
   return {id:d.id,orderNumber:o.orderNumber||null,barcodeValue:o.barcodeValue||`VNX-${d.id}`,customer:o.customer,phone:o.phone,extraPhone:o.extraPhone||'',city:o.city,area:o.area,
     address:o.address,description:o.description,quantity:o.quantity,amount:o.amountMinor/1000,
     pageId:o.pageId||null,pageName:o.pageName||null,pageFacebookUrl:o.pageFacebookUrl||null,
@@ -23,6 +35,12 @@ function publicOrder(d) {
         differenceMinor:Number.isSafeInteger(o.internalCompletion.differenceMinor)?o.internalCompletion.differenceMinor:null}
       : null,
     syncError:o.syncError||null,lastSyncAt:safeDate(o.lastSyncAt),lastSyncAttemptAt:safeDate(o.lastSyncAttemptAt),dispatchState:o.dispatchState||'idle',revision:o.revision||0,
+    // Carrier acceptance is deliberately separate from `deliveryAccepted`:
+    // the boolean keeps its historical "shipment exists" meaning, while this
+    // field distinguishes «بانتظار اعتماد Click» from «تم اعتمادها».
+    clickAcceptanceState:o.clickAcceptanceState||null,clickSyncState:o.clickSyncState||null,
+    clickSyncHttpStatus:Number.isInteger(o.clickSyncHttpStatus)?o.clickSyncHttpStatus:null,
+    dispatchReviewReason:o.dispatchReviewReason||null,carrierAttention:carrierAttention(o,internal),
     // Carrier-deletion monitoring (control view). A snapshot of the carrier facts
     // kept at detection time; null when the order was never flagged. Display only
     // — it never changes the order's status, amounts or `deliveryAccepted`.

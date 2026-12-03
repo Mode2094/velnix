@@ -18,8 +18,8 @@ const {orderForUser}=require('./order_view');
 const {deletionStateFor,carrierSnapshot,shouldRecordReview}=require('./carrier_deletion');
 const {providerFor,requireOperationalProvider}=require('./providers');
 const {CLICK_PROVIDER,readClickOrder,sendClickOrder}=require('./click_delivery');
-const {parseClickOrderResponse}=require('./click_response');
-const {shippingStatus,isApiConfirmed}=require('./shipping_status');
+const {parseClickOrderResponse,classifyGetOrderFailure,resolveClickStatusTransition,nextClickSyncDecision}=require('./click_response');
+const {shippingStatus,isApiConfirmed,acceptanceStateForShipping}=require('./shipping_status');
 const {directoryPage}=require('./directory');
 const {aggregateGroups}=require('./aggregations');
 const {normalizeCustomer,searchDigits,parseFilters,applyFilters,matchingFilters}=require('./query');
@@ -1089,6 +1089,47 @@ async function createDeliveryShipment(company,secrets,order,onAttempt){
   onAttempt();
   return adapter.create(company,token,order);
 }
+// One bounded, read-only verification of a Click shipment. It never throws and
+// never creates anything: every failure is returned as a classified result so
+// the caller can tell a real rejection from a transient read failure.
+async function verifyClickOrderRead(company,order,{timeoutMs=6000}={}){
+  const userId=Number(company?.clickUserId);
+  const ref=typeof order?.clickOrderRef==='string'?order.clickOrderRef.trim():'';
+  if(!Number.isSafeInteger(userId)||userId<1)return {ok:false,kind:'config',reason:'invalid_click_user_id',httpStatus:null};
+  if(!ref||ref.length>25)return {ok:false,kind:'rejected',reason:'invalid_click_order_ref',httpStatus:null};
+  try{
+    const {status,json}=await readClickOrder({...company,provider:CLICK_PROVIDER},ref,userId,fetch,{timeoutMs});
+    if(status!==200){
+      const failure=classifyGetOrderFailure(status,json);
+      return {ok:false,kind:failure.kind,reason:failure.reason,httpStatus:status};
+    }
+    const parsed=parseClickOrderResponse(json);
+    if(!parsed.ok){
+      const kind=parsed.reason==='application_error'?'rejected':parsed.reason==='unknown_status'?'status':'transient';
+      return {ok:false,kind,reason:parsed.reason,httpStatus:status};
+    }
+    return {ok:true,parsed,httpStatus:status};
+  }catch(e){
+    return {ok:false,kind:'transient',reason:e?.name==='AbortError'?'timeout':'transport_error',httpStatus:null};
+  }
+}
+function clickDispatchFailureMessage(kind){
+  if(kind==='rejected')return 'رفض Click بيانات الشحنة. لم يُنشئ Click شحنة من هذا الرد؛ صحّح بيانات الطلب ثم أعد المحاولة.';
+  if(kind==='auth')return 'رفض Click بيانات الاعتماد. لم تبدأ شحنة؛ راجع إعدادات شركة Click.';
+  return 'نتيجة الإرسال غير مؤكدة. تحقق من شركة التوصيل قبل أي محاولة أخرى، فقد تكون الشحنة قد أُنشئت.';
+}
+function clickSyncFailureMessage({kind,attempts,stopped,httpStatus}){
+  const status=httpStatus?` (HTTP ${httpStatus})`:'';
+  if(kind==='auth')return 'رفض Click بيانات الاعتماد أو صلاحية قراءة الشحنة. تحقق من إعدادات الشركة؛ لم تُعدّل حالة الشحنة.';
+  if(kind==='rejected')return stopped
+    ? `توقف التحقق التلقائي بعد ${attempts} محاولات: رفض Click قراءة الشحنة${status}. هذا الرفض لا يثبت حذف الشحنة ولا عدم إنشائها؛ تحقق يدويًا من البوابة.`
+    : `رفض Click قراءة الشحنة${status}. هذا لا يثبت حذف الشحنة؛ ستُعاد محاولة تحقق محدودة.`;
+  if(kind==='status')return stopped
+    ? `توقف التحقق التلقائي بعد ${attempts} محاولات: وصلت حالة غير معروفة من Click. تحقق يدويًا من البوابة؛ لم تُعدّل الحالة المحلية.`
+    : 'وصلت حالة غير معروفة من شركة التوصيل وتحتاج تحققًا. لم تُعدّل الحالة المحلية.';
+  if(stopped)return `توقف التحقق التلقائي بعد ${attempts} محاولات دون رد مؤكد من Click${status}. تحقق يدويًا من البوابة؛ لم تُعدّل حالة الشحنة.`;
+  return `تعذر التحقق من حالة الشحنة لدى Click${status}. ستُعاد المحاولة تلقائيًا؛ لم تُعدّل الحالة المحلية.`;
+}
 // Core single-order dispatch flow. Shared by sendOrderToDelivery and the bulk
 // dispatch operation so both honor the exact same lock/idempotency/needs_review
 // protections. `user` must already hold sendToDelivery.
@@ -1098,6 +1139,7 @@ async function dispatchOrder(ref,user){
   requiredPerm(user,'sendToDelivery');
   const lockId=crypto.randomUUID();
   let snapshot;
+  let persistedClickRef=null;
   await db.runTransaction(async tx=>{
     await currentActor(tx,user);
     const doc=await tx.get(ref),o=doc.data();
@@ -1136,6 +1178,7 @@ async function dispatchOrder(ref,user){
     const preRef=c.provider===CLICK_PROVIDER
       ? (typeof o.clickOrderRef==='string'&&o.clickOrderRef.trim()?o.clickOrderRef.trim():`VNX-${ref.id}`)
       : null;
+    persistedClickRef=preRef;
     tx.update(ref,{dispatchState:'sending',dispatchLockId:lockId,dispatchLockUntil:Timestamp.fromMillis(Date.now()+90000),
       // Schedule a verification pass shortly after the lock expires so the
       // scheduler can recover an interrupted send even if this instance dies.
@@ -1143,43 +1186,129 @@ async function dispatchOrder(ref,user){
       ...(preRef?{clickOrderRef:preRef}:{})});
   });
   let vendorAttempted=false;
+  let vendorCompany=null;
   try {
     const {company,secrets}=await deliverySendCredentials(snapshot.companyId);
+    vendorCompany=company;
     const result=await createDeliveryShipment(company,secrets,snapshot,()=>{vendorAttempted=true;});
-    const tracking=optional(result.trackingNumber||result.tracking,120);
-    if(!tracking)throw new Error('vendor_missing_tracking');
+    const isClick=company.provider===CLICK_PROVIDER;
+    // Click returns no tracking number. A creation is confirmed only by the
+    // adapter (a positive Order_ID) and is immediately checked with one bounded
+    // read-only getorder so the approval state is known without leaving the
+    // order in review.
+    let verification=null;
+    let clickOrderRef=null;
+    if(isClick){
+      clickOrderRef=typeof result.clickOrderRef==='string'&&result.clickOrderRef
+        ? result.clickOrderRef
+        : (persistedClickRef||snapshot.clickOrderRef||null);
+      if(clickOrderRef){
+        verification=await verifyClickOrderRead({...company,id:snapshot.companyId},{clickOrderRef},{timeoutMs:6000});
+      }
+    }
+    const tracking=isClick?null:optional(result.trackingNumber||result.tracking,120);
+    if(!isClick&&!tracking)throw new Error('vendor_missing_tracking');
     await db.runTransaction(async tx=>{
       const current=await tx.get(ref);
       if(current.data().dispatchLockId!==lockId)fail('aborted','تغيّر قفل الإرسال');
-      // The internal status is NEVER overwritten by a dispatch: a shipment is
-      // recorded on the dispatch/carrier fields only (dispatchState, tracking,
-      // shipping status). The internalStatus field documents the internal state
-      // at send time for backward-compatible readers; `status` keeps whatever
-      // internal value the order already had.
-      tx.update(ref,{revision:FieldValue.increment(1),dispatchState:'sent',deliveryAccepted:true,internalStatus:internalStatusOf(current.data()),nextPollAt:Timestamp.now(),trackingNumber:tracking,sentAt:FieldValue.serverTimestamp(),dispatchLockId:FieldValue.delete(),dispatchLockUntil:FieldValue.delete(),updatedAt:FieldValue.serverTimestamp(),syncError:null});
+      const now=FieldValue.serverTimestamp();
+      const base={revision:FieldValue.increment(1),dispatchState:'sent',deliveryAccepted:true,internalStatus:internalStatusOf(current.data()),nextPollAt:Timestamp.now(),sentAt:now,dispatchLockId:FieldValue.delete(),dispatchLockUntil:FieldValue.delete(),updatedAt:now,syncError:null};
+      if(isClick){
+        const persistedRef=clickOrderRef||current.data().clickOrderRef||snapshot.clickOrderRef||null;
+        const patch={...base,clickOrderRef:persistedRef,
+          ...(typeof result.clickClientSerial==='string'&&result.clickClientSerial?{clickClientSerial:result.clickClientSerial}:{}),
+          ...(Number.isSafeInteger(result.clickOrderId)&&result.clickOrderId>0&&!current.data().providerOrderId?{providerOrderId:String(result.clickOrderId)}:{})};
+        if(verification?.ok){
+          const p=verification.parsed;
+          const terminal=['delivered','cancelled'].includes(p.shippingStatus);
+          Object.assign(patch,{shippingStatus:p.shippingStatus,shippingStatusSource:'click_api',
+            shippingStatusUpdatedAt:p.statusDateMs!==null?Timestamp.fromMillis(p.statusDateMs):now,
+            clickStatusRaw:p.rawStatus,clickStatusDate:p.statusDate,clickStatusDateMs:p.statusDateMs,clickStatusNote:p.note,clickAmounts:p.amounts,
+            clickStatusVerified:isApiConfirmed(p.shippingStatus),clickAcceptanceState:acceptanceStateForShipping(p.shippingStatus),
+            clickSyncState:'ok',clickSyncFailures:0,nextClickSyncAt:terminal?null:Timestamp.fromMillis(Date.now()+15*60*1000),
+            dispatchReviewReason:FieldValue.delete(),
+            ...buildSearchFields({...current.data(),shippingStatus:p.shippingStatus,internalStatus:internalStatusOf(current.data())})});
+        } else {
+          // Creation is confirmed by the send response content, but the read
+          // could not establish the carrier state. Never call this "accepted".
+          Object.assign(patch,{clickAcceptanceState:'unknown',clickSyncState:'retrying',clickSyncFailures:0,
+            nextClickSyncAt:Timestamp.fromMillis(Date.now()+2*60*1000),
+            syncError:'تم إنشاء الشحنة بتأكيد من رد Click، لكن تعذّر قراءة حالتها الآن. ستُعاد المزامنة تلقائيًا؛ لا تُعد الإرسال.'});
+        }
+        tx.update(ref,patch);
+        await addEvent(ref.id,'sent_to_delivery',user,{companyId:snapshot.companyId,clickOrderRef:clickOrderRef||snapshot.clickOrderRef,verified:verification?.ok===true,internalStatus:internalStatusOf(current.data())},tx);
+        await audit('order.sent_to_delivery',user,ref.id,{companyId:snapshot.companyId},tx);
+        return;
+      }
+      tx.update(ref,{...base,trackingNumber:tracking});
       await addEvent(ref.id,'sent_to_delivery',user,{companyId:snapshot.companyId,tracking,internalStatus:internalStatusOf(current.data())},tx);
       await audit('order.sent_to_delivery',user,ref.id,{companyId:snapshot.companyId},tx);
-    });return {ok:true,trackingNumber:tracking};
+    });
+    return {ok:true,trackingNumber:tracking||null,dispatchState:'sent',clickAcceptanceState:verification?.ok?acceptanceStateForShipping(verification.parsed.shippingStatus):null};
   }catch(e){
     // Log the real internal reason safely (message only; no credentials, no
     // customer data, no KMS material) plus the phase, so an operator can tell a
     // pre-send configuration/KMS failure apart from an uncertain carrier call.
     logger.error('delivery dispatch failed',{id:ref.id,code:e.code||'unknown',phase:vendorAttempted?'vendor':'pre_send',reason:typeof e.message==='string'?e.message.slice(0,200):'unknown'});
+    const isClick=vendorCompany?.provider===CLICK_PROVIDER;
+    // A definite Click rejection/auth failure means no shipment was created: it
+    // is safe to return to idle with the real reason. Everything else that
+    // reached Click is unknown and stays protected by needs_review. A rejection
+    // code carrying a 5xx/408/429 status is still unknown: the server may have
+    // committed before failing.
+    const transientStatus=Number.isInteger(e?.httpStatus)&&(e.httpStatus===408||e.httpStatus===425||e.httpStatus===429||e.httpStatus>=500);
+    const clickDefinite=vendorAttempted&&isClick&&['click_send_rejected','click_auth_failed'].includes(e?.code)&&!(e?.code==='click_send_rejected'&&transientStatus);
+    let resolved=null;
+    if(vendorAttempted&&isClick&&!clickDefinite){
+      // Resolve the ambiguity immediately with a bounded read-only getorder.
+      const clickRef=typeof e?.clickOrderRef==='string'?e.clickOrderRef
+        :(persistedClickRef||(typeof snapshot.clickOrderRef==='string'?snapshot.clickOrderRef:null));
+      if(clickRef){
+        const verification=await verifyClickOrderRead({...vendorCompany,id:snapshot.companyId},{clickOrderRef:clickRef},{timeoutMs:6000});
+        if(verification.ok)resolved={clickRef,verification};
+      }
+    }
+    if(resolved){
+      await db.runTransaction(async tx=>{
+        const current=await tx.get(ref);
+        if(current.data()?.dispatchLockId!==lockId)return;
+        const now=FieldValue.serverTimestamp();const p=resolved.verification.parsed;
+        const terminal=['delivered','cancelled'].includes(p.shippingStatus);
+        tx.update(ref,{revision:FieldValue.increment(1),dispatchState:'sent',deliveryAccepted:true,internalStatus:internalStatusOf(current.data()),
+          sentAt:current.data().sentAt||now,nextPollAt:Timestamp.now(),updatedAt:now,syncError:null,
+          dispatchLockId:FieldValue.delete(),dispatchLockUntil:FieldValue.delete(),
+          clickOrderRef:resolved.clickRef,
+          shippingStatus:p.shippingStatus,shippingStatusSource:'click_api',
+          shippingStatusUpdatedAt:p.statusDateMs!==null?Timestamp.fromMillis(p.statusDateMs):now,
+          clickStatusRaw:p.rawStatus,clickStatusDate:p.statusDate,clickStatusDateMs:p.statusDateMs,clickStatusNote:p.note,clickAmounts:p.amounts,
+          clickStatusVerified:isApiConfirmed(p.shippingStatus),clickAcceptanceState:acceptanceStateForShipping(p.shippingStatus),
+          clickSyncState:'ok',clickSyncFailures:0,nextClickSyncAt:terminal?null:Timestamp.fromMillis(Date.now()+15*60*1000),
+          dispatchReviewReason:FieldValue.delete(),
+          ...buildSearchFields({...current.data(),shippingStatus:p.shippingStatus,internalStatus:internalStatusOf(current.data())})});
+        await addEvent(ref.id,'dispatch_exception_resolved',user,{outcome:'shipment_exists',rawStatus:p.rawStatus,source:'dispatch_verification'},tx);
+        await audit('order.dispatch_review_auto_resolved',user,ref.id,{rawStatus:p.rawStatus,source:'dispatch_verification'},tx);
+      });
+      return {ok:true,trackingNumber:null,dispatchState:'sent',clickAcceptanceState:acceptanceStateForShipping(resolved.verification.parsed.shippingStatus)};
+    }
     await db.runTransaction(async tx=>{const o=await tx.get(ref);
       if(o.data()?.dispatchLockId===lockId){
-        // Click can create a shipment and still answer HTTP 400 (observed
-        // 2026-10-19). The adapter signals that exact case so the UI keeps a
-        // Click-specific review message and the exact merchant reference for
-        // the later reconcile/sync instead of a generic transport message.
-        const clickAmbiguous=vendorAttempted&&e?.code==='click_ambiguous_creation';
+        const clickAmbiguous=vendorAttempted&&isClick&&e?.code==='click_ambiguous_creation';
         const clickRef=typeof e?.clickOrderRef==='string'?e.clickOrderRef:null;
         const clickSerial=typeof e?.clickClientSerial==='string'?e.clickClientSerial:null;
-        const failure=vendorAttempted?{dispatchState:'needs_review',nextClickSyncAt:Timestamp.now(),...(clickRef?{clickOrderRef:clickRef}:{}),...(clickSerial?{clickClientSerial:clickSerial}:{}),syncError:clickAmbiguous?'Click قد يكون أنشأ الشحنة رغم رد غير محسوم. تحقق من البوابة أولاً واربط رقم الشحنة الموجود قبل أي إعادة إرسال.':'نتيجة إرسال الشحنة غير مؤكدة. تحقق من شركة التوصيل قبل أي محاولة أخرى، فقد تكون الشحنة قد أُنشئت.'}:{dispatchState:'idle',syncError:'تعذر تجهيز اتصال شركة التوصيل. لم تبدأ محاولة الإرسال. راجع المسؤول.'};
+        const reviewKind=clickDefinite?(e?.code==='click_auth_failed'?'auth':'rejected')
+          :(e?.code==='click_ambiguous_creation'?'ambiguous_creation':'transport_unknown');
+        const failure=vendorAttempted&&!clickDefinite?{dispatchState:'needs_review',nextClickSyncAt:Timestamp.now(),
+          dispatchReviewReason:reviewKind,clickSyncState:isClick?'retrying':null,
+          ...(clickRef?{clickOrderRef:clickRef}:{}),...(clickSerial?{clickClientSerial:clickSerial}:{}),
+          syncError:isClick?(clickAmbiguous?'Click قد يكون أنشأ الشحنة رغم رد غير محسوم. تحقق من البوابة أولاً واربط رقم الشحنة الموجود قبل أي إعادة إرسال.':'نتيجة إرسال الشحنة غير مؤكدة. تحقق من شركة التوصيل قبل أي محاولة أخرى، فقد تكون الشحنة قد أُنشئت.'):'نتيجة إرسال الشحنة غير مؤكدة. تحقق من شركة التوصيل قبل أي محاولة أخرى، فقد تكون الشحنة قد أُنشئت.'}
+          :{dispatchState:'idle',dispatchReviewReason:FieldValue.delete(),clickSyncState:FieldValue.delete(),nextClickSyncAt:null,
+            syncError:clickDefinite?clickDispatchFailureMessage(reviewKind):'تعذر تجهيز اتصال شركة التوصيل. لم تبدأ محاولة الإرسال. راجع المسؤول.'};
         tx.update(ref,{...failure,dispatchLockId:FieldValue.delete(),dispatchLockUntil:FieldValue.delete()});
-        const action=vendorAttempted?'dispatch_attempt_failed':'dispatch_preparation_failed';
-        await addEvent(ref.id,action,user,{},tx);await audit('order.'+action,user,ref.id,{},tx);
+        const action=clickDefinite?'dispatch_attempt_rejected':(vendorAttempted?'dispatch_attempt_failed':'dispatch_preparation_failed');
+        await addEvent(ref.id,action,user,{reason:reviewKind},tx);await audit('order.'+action,user,ref.id,{reason:reviewKind},tx);
       }
     });
+    if(clickDefinite)fail('failed-precondition',clickDispatchFailureMessage(e?.code==='click_auth_failed'?'auth':'rejected'));
     fail(vendorAttempted?'unavailable':'failed-precondition',vendorAttempted?'نتيجة الإرسال غير مؤكدة. يجري التحقق من الشحنة، ولا يلزم إعادة الإرسال.':'تعذر تجهيز اتصال شركة التوصيل. لم تبدأ محاولة الإرسال. راجع المسؤول.');
   }
 }
@@ -1206,8 +1335,9 @@ exports.resolveDispatchException=callable(async req=>{
     const doc=await tx.get(ref),o=doc.data();
     if(!o)fail('not-found','الطلب غير موجود');
     if(!canResolveDispatch(o))fail('failed-precondition','الطلب لا يحتاج هذه المراجعة');
-    const change=outcome==='shipment_exists'?{internalStatus:internalStatusOf(o),deliveryAccepted:true,trackingNumber:tracking,dispatchState:'sent',nextPollAt:Timestamp.now(),sentAt:FieldValue.serverTimestamp()}
-      :{dispatchState:'idle',trackingNumber:null};
+    const change=outcome==='shipment_exists'?{internalStatus:internalStatusOf(o),deliveryAccepted:true,trackingNumber:tracking,dispatchState:'sent',nextPollAt:Timestamp.now(),sentAt:FieldValue.serverTimestamp(),
+      clickAcceptanceState:acceptanceStateForShipping(o.shippingStatus),clickSyncState:'ok',dispatchReviewReason:FieldValue.delete()}
+      :{dispatchState:'idle',trackingNumber:null,clickSyncState:FieldValue.delete(),dispatchReviewReason:FieldValue.delete(),nextClickSyncAt:null};
     tx.update(ref,{...change,
       ...buildSearchFields({...o,...change}),
       revision:FieldValue.increment(1),dispatchLockId:FieldValue.delete(),dispatchLockUntil:FieldValue.delete(),syncError:null,updatedAt:FieldValue.serverTimestamp()});
@@ -1261,6 +1391,7 @@ exports.reconcileClickShipment=callable(async req=>{
     // is allowed from any internal status; it never overwrites `status`.
     if(internalStatusOf(o)===null&&!['dispatched','inTransit'].includes(o.status))fail('failed-precondition','لا يمكن ربط شحنة Click بهذه الحالة');
     tx.update(ref,{providerOrderId:clickOrderId,clickOrderRef,clickClientSerial,shippingStatus:state,shippingStatusSource:'manual',shippingStatusUpdatedAt:FieldValue.serverTimestamp(),dispatchState:'sent',deliveryAccepted:true,sentAt:o.sentAt||FieldValue.serverTimestamp(),
+      clickAcceptanceState:acceptanceStateForShipping(state),clickSyncState:'ok',dispatchReviewReason:FieldValue.delete(),nextClickSyncAt:['delivered','cancelled'].includes(state)?null:Timestamp.fromMillis(Date.now()+15*60*1000),
       ...buildSearchFields({...o,shippingStatus:state,providerOrderId:clickOrderId,clickOrderRef,internalStatus:internalStatusOf(o)||o.internalStatus}),
       internalStatus:internalStatusOf(o)||o.internalStatus,hasDelivery:true,nextPollAt:null,syncError:null,lastSyncAt:FieldValue.serverTimestamp(),revision:FieldValue.increment(1),updatedAt:FieldValue.serverTimestamp()});
     await addEvent(ref.id,'click_reconciled',user,{clickOrderId,clickOrderRef,shippingStatus:state,reason},tx);
@@ -1290,34 +1421,36 @@ async function syncClickOrderForRef(ref,actor,{source='manual',checkActor=null}=
     snapshot={...o,id:ref.id,clickOrderRef,clickUserId,clickSyncFailures:Number.isSafeInteger(o.clickSyncFailures)?o.clickSyncFailures:0,company:{...c,id:o.companyId}};
   });
   let parsed;
-  try {
-    const {status,json}=await readClickOrder(snapshot.company,snapshot.clickOrderRef,snapshot.clickUserId);
-    if(status!==200){const e=new Error(`click_http_${status}`);e.reason=`http_${status}`;throw e;}
-    parsed=parseClickOrderResponse(json);
-    if(!parsed.ok){const e=new Error('click_response_'+parsed.reason);e.reason=parsed.reason;throw e;}
-  } catch(e) {
-    const reason=typeof e?.reason==='string'?e.reason:(typeof e?.name==='string'?e.name:'transport_error');
-    const failures=snapshot.clickSyncFailures+1;
-    const backoffMinutes=Math.min(15*Math.pow(2,Math.min(failures-1,4)),240);
-    // A reason-aware, non-technical message so the UI can tell the cases apart.
-    const reasonMessage=reason==='unknown_status'
-      ? 'وصلت حالة غير معروفة من شركة التوصيل وتحتاج تحققًا. لم تُعدّل الحالة المحلية.'
-      : (reason.startsWith('http_')||reason==='transport_error'||reason==='AbortError'||reason==='click_sync_locked')
-      ? 'تعذر الاتصال بشركة التوصيل لمزامنة الحالة. ستُعاد المحاولة تلقائيًا.'
-      : 'تعذرت مزامنة حالة الشحنة؛ لم تُعدّل الحالة المحلية وستُعاد المحاولة لاحقًا.';
+  const read=await verifyClickOrderRead(snapshot.company,{clickOrderRef:snapshot.clickOrderRef},{timeoutMs:12000});
+  if(!read.ok){
+    const failureKind=read.kind==='config'?'auth':read.kind;
+    const decision=nextClickSyncDecision({failures:snapshot.clickSyncFailures,kind:failureKind});
+    const backoffMinutes=failureKind==='rejected'||failureKind==='status'
+      ? 30
+      : Math.min(15*Math.pow(2,Math.min(decision.attempts-1,4)),240);
+    const reasonMessage=clickSyncFailureMessage({kind:failureKind,attempts:decision.attempts,stopped:decision.stop,httpStatus:read.httpStatus});
     await db.runTransaction(async tx=>{
       const current=await tx.get(ref);
       if(current.data()?.clickSyncLockId===lockId){
+        const cur=current.data();
         tx.update(ref,{clickSyncLockId:FieldValue.delete(),clickSyncLockUntil:FieldValue.delete(),lastSyncAttemptAt:FieldValue.serverTimestamp(),
-          nextClickSyncAt:Timestamp.fromMillis(Date.now()+backoffMinutes*60*1000),clickSyncFailures:FieldValue.increment(1),
+          nextClickSyncAt:decision.stop?null:Timestamp.fromMillis(Date.now()+backoffMinutes*60*1000),
+          clickSyncFailures:decision.attempts,clickSyncState:decision.state,
+          clickSyncHttpStatus:read.httpStatus||FieldValue.delete(),
+          ...(cur.dispatchState==='needs_review'?{dispatchReviewReason:'verification_'+failureKind}:{}),
           syncError:reasonMessage});
-        await addEvent(ref.id,'click_sync_failed',actor,{reason,source},tx);
-        await audit('order.click_sync_failed',actor,ref.id,{reason,source},tx);
+        await addEvent(ref.id,'click_sync_failed',actor,{reason:read.reason,httpStatus:read.httpStatus,attempts:decision.attempts,source},tx);
+        await audit('order.click_sync_failed',actor,ref.id,{reason:read.reason,httpStatus:read.httpStatus,attempts:decision.attempts,source},tx);
+        if(decision.stop){
+          await addEvent(ref.id,'click_sync_review_required',actor,{reason:read.reason,httpStatus:read.httpStatus,attempts:decision.attempts,source},tx);
+          await audit('order.click_sync_review_required',actor,ref.id,{reason:read.reason,httpStatus:read.httpStatus,attempts:decision.attempts,source},tx);
+        }
       }
     });
-    logger.warn('click status sync failed',{id:ref.id,reason,source});
-    fail('unavailable','تعذرت مزامنة حالة Click؛ لم تُعدّل الحالة المحلية.');
+    logger.warn('click status sync failed',{id:ref.id,reason:read.reason,httpStatus:read.httpStatus||null,stopped:decision.stop,source});
+    fail('unavailable',reasonMessage);
   }
+  parsed=read.parsed;
   let applied=false,ignored=null;
   await db.runTransaction(async tx=>{
     if(checkActor)await currentActor(tx,checkActor);
@@ -1328,26 +1461,14 @@ async function syncClickOrderForRef(ref,actor,{source='manual',checkActor=null}=
     const currentSource=o.shippingStatusSource;
     const currentMs=Number.isFinite(o.clickStatusDateMs)?o.clickStatusDateMs:null;
     const incomingMs=parsed.statusDateMs;
-    const clearLock={clickSyncLockId:FieldValue.delete(),clickSyncLockUntil:FieldValue.delete(),lastSyncAttemptAt:now,lastSyncAt:now,syncError:null,clickSyncFailures:0,nextClickSyncAt:next};
-    if(currentSource==='click_api'&&incomingMs===null){
-      ignored='missing_status_date';
+    const clearLock={clickSyncLockId:FieldValue.delete(),clickSyncLockUntil:FieldValue.delete(),lastSyncAttemptAt:now,lastSyncAt:now,syncError:null,clickSyncFailures:0,clickSyncState:'ok',clickSyncHttpStatus:FieldValue.delete()};
+    const transition=resolveClickStatusTransition({currentSource,currentStatus:o.shippingStatus,currentMs,incomingStatus:parsed.shippingStatus,incomingMs});
+    if(!transition.apply){
+      ignored=transition.reason;
       tx.update(ref,clearLock);
-      await addEvent(ref.id,'click_status_conflict',actor,{rawStatus:parsed.rawStatus,statusDate:null,source},tx);
-      await audit('order.click_status_conflict',actor,ref.id,{rawStatus:parsed.rawStatus,reason:'missing_status_date',source},tx);
-      return;
-    }
-    if(currentSource==='click_api'&&currentMs!==null&&incomingMs!==null&&incomingMs<currentMs){
-      ignored='stale_status';
-      tx.update(ref,clearLock);
-      await addEvent(ref.id,'click_status_stale',actor,{rawStatus:parsed.rawStatus,statusDate:parsed.statusDate,source},tx);
-      await audit('order.click_status_stale',actor,ref.id,{rawStatus:parsed.rawStatus,statusDate:parsed.statusDate,source},tx);
-      return;
-    }
-    if(currentSource==='click_api'&&currentMs!==null&&incomingMs!==null&&incomingMs===currentMs&&o.shippingStatus!==parsed.shippingStatus){
-      ignored='status_conflict';
-      tx.update(ref,clearLock);
-      await addEvent(ref.id,'click_status_conflict',actor,{rawStatus:parsed.rawStatus,statusDate:parsed.statusDate,source},tx);
-      await audit('order.click_status_conflict',actor,ref.id,{rawStatus:parsed.rawStatus,statusDate:parsed.statusDate,source},tx);
+      const action=transition.reason==='stale_status'?'click_status_stale':'click_status_conflict';
+      await addEvent(ref.id,action,actor,{rawStatus:parsed.rawStatus,statusDate:parsed.statusDate,reason:transition.reason,source},tx);
+      await audit('order.'+action,actor,ref.id,{rawStatus:parsed.rawStatus,statusDate:parsed.statusDate,reason:transition.reason,source},tx);
       return;
     }
     const unchanged=currentSource==='click_api'&&o.shippingStatus===parsed.shippingStatus&&o.clickStatusDateMs===parsed.statusDateMs;
@@ -1355,6 +1476,7 @@ async function syncClickOrderForRef(ref,actor,{source='manual',checkActor=null}=
     const patch={...clearLock,nextClickSyncAt:terminal?null:next,shippingStatus:parsed.shippingStatus,shippingStatusSource:'click_api',
       shippingStatusUpdatedAt:parsed.statusDateMs!==null?Timestamp.fromMillis(parsed.statusDateMs):now,
       clickStatusRaw:parsed.rawStatus,clickStatusDate:parsed.statusDate,clickStatusDateMs:parsed.statusDateMs,clickStatusNote:parsed.note,clickAmounts:parsed.amounts,
+      clickAcceptanceState:acceptanceStateForShipping(parsed.shippingStatus),
       // Marks whether the exact label is API-confirmed (seen in a real Click
       // response) or only documented by the portal. Never a guessed meaning.
       clickStatusVerified:isApiConfirmed(parsed.shippingStatus),updatedAt:now};
@@ -1370,10 +1492,11 @@ async function syncClickOrderForRef(ref,actor,{source='manual',checkActor=null}=
       patch.dispatchLockId=FieldValue.delete();
       patch.dispatchLockUntil=FieldValue.delete();
       patch.syncError=null;
+      patch.dispatchReviewReason=FieldValue.delete();
       // Preserve the internal status; only the carrier lifecycle is resolved.
       patch.internalStatus=internalStatusOf(o)||o.internalStatus;
     }
-    if(!unchanged||resolvingReview){patch.revision=FieldValue.increment(1);applied=true;}
+    if(!unchanged||resolvingReview||transition.reason==='same_day_forward'||transition.reason==='same_day_exception'){patch.revision=FieldValue.increment(1);applied=true;}
     // Keep the free-text index in step with the carrier state, from the settled
     // patch values so the indexed label always matches what is stored.
     Object.assign(patch,buildSearchFields({...o,shippingStatus:parsed.shippingStatus,internalStatus:patch.internalStatus||o.internalStatus}));
@@ -1383,11 +1506,11 @@ async function syncClickOrderForRef(ref,actor,{source='manual',checkActor=null}=
       await audit('order.dispatch_review_auto_resolved',actor,ref.id,{rawStatus:parsed.rawStatus,source},tx);
     }
     if(!unchanged){
-      await addEvent(ref.id,'click_status_synced',actor,{rawStatus:parsed.rawStatus,shippingStatus:parsed.shippingStatus,statusDate:parsed.statusDate,source},tx);
-      await audit('order.click_status_synced',actor,ref.id,{rawStatus:parsed.rawStatus,shippingStatus:parsed.shippingStatus,statusDate:parsed.statusDate,source},tx);
+      await addEvent(ref.id,'click_status_synced',actor,{rawStatus:parsed.rawStatus,shippingStatus:parsed.shippingStatus,statusDate:parsed.statusDate,reason:transition.reason,source},tx);
+      await audit('order.click_status_synced',actor,ref.id,{rawStatus:parsed.rawStatus,shippingStatus:parsed.shippingStatus,statusDate:parsed.statusDate,reason:transition.reason,source},tx);
     }
   });
-  return {ok:true,applied,ignored,shippingStatus:parsed.shippingStatus,rawStatus:parsed.rawStatus,statusDate:parsed.statusDate,note:parsed.note,amounts:parsed.amounts};
+  return {ok:true,applied,ignored,shippingStatus:parsed.shippingStatus,rawStatus:parsed.rawStatus,statusDate:parsed.statusDate,note:parsed.note,amounts:parsed.amounts,acceptanceState:acceptanceStateForShipping(parsed.shippingStatus)};
 }
 // Recovers a dispatch that was interrupted after the vendor call may have
 // started (the function timed out, the instance died, or the client gave up).
@@ -1430,7 +1553,9 @@ async function recoverStuckDispatch(ref,actor,{source='scheduled'}={}){
                 ...buildSearchFields({...base,shippingStatus:parsed.shippingStatus,internalStatus:internalStatusOf(base)||base.internalStatus}),
                 shippingStatus:parsed.shippingStatus,shippingStatusSource:'click_api',shippingStatusUpdatedAt:Timestamp.now(),
                 clickStatusRaw:parsed.rawStatus,clickStatusDate:parsed.statusDate,clickStatusDateMs:parsed.statusDateMs,clickStatusNote:parsed.note,clickAmounts:parsed.amounts,
-                clickStatusVerified:isApiConfirmed(parsed.shippingStatus),nextClickSyncAt:isTerminal?null:pollNext,nextPollAt:Timestamp.now(),
+                clickStatusVerified:isApiConfirmed(parsed.shippingStatus),clickAcceptanceState:acceptanceStateForShipping(parsed.shippingStatus),
+                clickSyncState:'ok',clickSyncFailures:0,dispatchReviewReason:FieldValue.delete(),
+                nextClickSyncAt:isTerminal?null:pollNext,nextPollAt:Timestamp.now(),
                 dispatchLockId:FieldValue.delete(),dispatchLockUntil:FieldValue.delete(),syncError:null,updatedAt:FieldValue.serverTimestamp()});
               await addEvent(ref.id,'dispatch_exception_resolved',actor,{outcome:'shipment_exists',rawStatus:parsed.rawStatus,source},tx);
               await audit('order.dispatch_review_auto_resolved',actor,ref.id,{rawStatus:parsed.rawStatus,source},tx);
@@ -1445,6 +1570,7 @@ async function recoverStuckDispatch(ref,actor,{source='scheduled'}={}){
   await db.runTransaction(async tx=>{
     const cur=await tx.get(ref);if(cur.data()?.dispatchState!=='sending')return;
     tx.update(ref,{dispatchState:'needs_review',nextClickSyncAt:o.companyId?Timestamp.now():null,
+      dispatchReviewReason:'interrupted',clickSyncState:c.provider===CLICK_PROVIDER?'retrying':null,
       syncError:'توقفت محاولة الإرسال قبل تأكيد النتيجة. لا تُعد الإرسال؛ تحقق من شركة التوصيل أولاً.',
       dispatchLockId:FieldValue.delete(),dispatchLockUntil:FieldValue.delete(),updatedAt:FieldValue.serverTimestamp()});
     await addEvent(ref.id,'dispatch_attempt_failed',actor,{reason:'interrupted_recovered',source},tx);
@@ -1483,6 +1609,10 @@ exports.syncClickStatuses=onSchedule({schedule:'every 15 minutes',region:REGION,
       continue;
     }
     if(!o.clickOrderRef||['delivered','cancelled'].includes(o.shippingStatus)){skipped++;continue;}
+    // A stopped verification is waiting for a human, not for another automatic
+    // attempt. The manual "syncClickOrder" callable still works for a deliberate
+    // re-check and resets this state on success.
+    if(o.clickSyncState==='manual_review'){skipped++;continue;}
     try{
       const result=await syncClickOrderForRef(doc.ref,actor,{source:'scheduled'});
       checked++;if(result.applied)updated++;consecutiveFailures=0;

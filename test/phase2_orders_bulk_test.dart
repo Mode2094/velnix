@@ -300,10 +300,10 @@ void main() {
 
     await tester.tap(find.text('عرض نتائج الطلبات'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('تحتاج مراجعة'), findsOneWidget);
+    expect(find.textContaining('نتيجة غير معروفة'), findsOneWidget);
     // The exact reason is never invented: a row with no code/message shows the
     // honest fallback with its diagnostic reference.
-    expect(find.textContaining('تعذر تحديد السبب بدقة'), findsOneWidget);
+    expect(find.textContaining('لم تصل نتيجة مؤكدة'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

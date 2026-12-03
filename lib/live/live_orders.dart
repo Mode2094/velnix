@@ -1386,36 +1386,88 @@ class _LiveOrdersState extends State<LiveOrders> {
     // spinner stops the moment the run ends and the report is a clean result
     // window, never a spinner that keeps animating behind it.
     BulkDispatchReport? report;
-    if (dispatchReport) {
-      // Only a durable `ok:true` from the server counts as accepted; an
-      // in-flight/lost chunk and the server's `uncertain` rows are needs-review
-      // and are never counted as success.
-      report = BulkDispatchReport(
+    BulkDispatchReport buildReport() {
+      final latest = {for (final o in rows) o['id'].toString(): o};
+      final reportRows = <BulkDispatchReportRow>[];
+      final seen = <String>{};
+      for (final r in results) {
+        final id = r['id']?.toString() ?? '';
+        if (id.isEmpty) continue;
+        seen.add(id);
+        reportRows.add(bulkDispatchRows([r], latest, companyNames).first);
+      }
+      for (final id in unknownIds) {
+        if (!seen.add(id)) continue;
+        final order = latest[id];
+        final state = order?['dispatchState']?.toString();
+        final outcome = state == 'sent'
+            ? BulkDispatchOutcome.success
+            : state == 'needs_review'
+            ? BulkDispatchOutcome.needsReview
+            : BulkDispatchOutcome.unknown;
+        reportRows.add(
+          BulkDispatchReportRow(
+            orderId: id,
+            orderNumber: _dispatchSerial(latest, id),
+            company: _dispatchCompanyLabel(latest, id, companyNames),
+            outcome: outcome,
+            reason: outcome == BulkDispatchOutcome.success
+                ? bulkDispatchSuccessReason({
+                    'clickAcceptanceState': order?['clickAcceptanceState'],
+                  })
+                : outcome == BulkDispatchOutcome.needsReview
+                ? (order?['syncError']?.toString().trim().isNotEmpty == true
+                      ? order!['syncError'].toString()
+                      : 'تحتاج مراجعة يدوية قبل أي إعادة إرسال')
+                : 'لم تصل نتيجة الإرسال — تحتاج تحققًا '
+                      '(مرجع: ${_dispatchSerial(latest, id)})',
+          ),
+        );
+      }
+      for (final id in notStarted) {
+        if (!seen.add(id)) continue;
+        reportRows.add(
+          BulkDispatchReportRow(
+            orderId: id,
+            orderNumber: _dispatchSerial(latest, id),
+            company: _dispatchCompanyLabel(latest, id, companyNames),
+            outcome: BulkDispatchOutcome.failed,
+            reason: 'لم تُرسل (لم تبدأ العملية — لن يُعاد إرسالها تلقائيًا)',
+          ),
+        );
+      }
+      // Every requested order appears exactly once, even without a durable row.
+      for (final id in ids) {
+        if (!seen.add(id)) continue;
+        reportRows.add(
+          BulkDispatchReportRow(
+            orderId: id,
+            orderNumber: _dispatchSerial(latest, id),
+            company: _dispatchCompanyLabel(latest, id, companyNames),
+            outcome: BulkDispatchOutcome.unknown,
+            reason: 'لم تصل نتيجة مؤكدة — تحقق من الشركة قبل أي إعادة إرسال',
+          ),
+        );
+      }
+      final success = reportRows
+          .where((r) => r.outcome == BulkDispatchOutcome.success)
+          .length;
+      final failed = reportRows
+          .where((r) => r.outcome == BulkDispatchOutcome.failed)
+          .length;
+      final needsReview = reportRows
+          .where((r) => r.outcome == BulkDispatchOutcome.needsReview)
+          .length;
+      final unknown = reportRows
+          .where((r) => r.outcome == BulkDispatchOutcome.unknown)
+          .length;
+      return BulkDispatchReport(
         total: ids.length,
-        success: succeeded,
-        failed: failed + notStarted.length,
-        needsReview: uncertain + unknownIds.length,
-        rows: [
-          ...bulkDispatchRows(results, byId, companyNames),
-          for (final id in unknownIds)
-            BulkDispatchReportRow(
-              orderId: id,
-              orderNumber: _dispatchSerial(byId, id),
-              company: _dispatchCompanyLabel(byId, id, companyNames),
-              outcome: BulkDispatchOutcome.needsReview,
-              reason:
-                  'لم تصل نتيجة الإرسال — تحتاج مراجعة '
-                  '(مرجع: ${_dispatchSerial(byId, id)})',
-            ),
-          for (final id in notStarted)
-            BulkDispatchReportRow(
-              orderId: id,
-              orderNumber: _dispatchSerial(byId, id),
-              company: _dispatchCompanyLabel(byId, id, companyNames),
-              outcome: BulkDispatchOutcome.failed,
-              reason: 'لم تُرسل (لم تبدأ العملية — لن يُعاد إرسالها تلقائيًا)',
-            ),
-        ],
+        success: success,
+        failed: failed,
+        needsReview: needsReview,
+        unknown: unknown,
+        rows: reportRows,
         operationIds: List.of(operationIds),
         interrupted:
             transportError != null ||
@@ -1423,6 +1475,8 @@ class _LiveOrdersState extends State<LiveOrders> {
             notStarted.isNotEmpty,
       );
     }
+
+    if (dispatchReport) report = buildReport();
     try {
       if (!dispatchReport) {
         _showBulkResultsDialog(
@@ -1462,6 +1516,7 @@ class _LiveOrdersState extends State<LiveOrders> {
                 report: built,
                 onOpenOrder: onOpenOrder,
                 onVerifyUncertain: onVerifyUncertain,
+                onRefresh: dispatchReport ? () async => buildReport() : null,
               ),
       );
     }
@@ -2697,12 +2752,31 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
   ) {
     final label = statusLabels[state] ?? state;
     if (dispatchState == 'needs_review') {
-      return _StageSummary(stage: label, next: 'تحقق من نتيجة الإرسال');
+      final manualReview =
+          o['clickSyncState'] == 'manual_review' ||
+          (o['dispatchReviewReason']?.toString().startsWith('verification_') ??
+              false);
+      return _StageSummary(
+        stage: label,
+        next: manualReview
+            ? 'مراجعة يدوية لنتيجة الإرسال'
+            : 'تحقق من نتيجة الإرسال',
+      );
     }
     if (dispatchState == 'sending') {
       return _StageSummary(stage: label, next: 'انتظار اكتمال الإرسال');
     }
     if (dispatchState == 'sent' || state == 'dispatched') {
+      final acceptance = o['clickAcceptanceState']?.toString();
+      if (acceptance == 'awaiting_approval') {
+        return _StageSummary(stage: label, next: 'بانتظار اعتماد Click للشحنة');
+      }
+      if (acceptance == 'accepted') {
+        return _StageSummary(stage: label, next: 'تتبع الشحنة المعتمدة');
+      }
+      if (acceptance == 'unknown') {
+        return _StageSummary(stage: label, next: 'مزامنة حالة الشحنة');
+      }
       return _StageSummary(stage: label, next: 'تتبع الشحنة');
     }
     if (['delivered', 'returned', 'cancelled'].contains(state)) {
@@ -2764,8 +2838,17 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
     ShippingStatus? status,
     String label, {
     bool verified = false,
+    String? acceptance,
   }) {
     final color = _shippingColor(status);
+    final acceptanceText = switch (acceptance) {
+      'awaiting_approval' =>
+        'الشحنة موجودة لدى Click لكنها بانتظار الاعتماد، ولم تُعتمد بعد.',
+      'accepted' => 'تم اعتماد الشحنة لدى Click.',
+      'unknown' =>
+        'تم إنشاء الشحنة بتأكيد من Click، لكن حالتها الحالية غير مؤكدة بعد. لا تُعِد الإرسال.',
+      _ => null,
+    };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
@@ -2812,6 +2895,38 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
               ),
             ],
           ),
+          if (acceptanceText != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  acceptance == 'accepted'
+                      ? Icons.verified_outlined
+                      : acceptance == 'awaiting_approval'
+                      ? Icons.hourglass_top_outlined
+                      : Icons.help_outline,
+                  size: 15,
+                  color: acceptance == 'accepted'
+                      ? VColors.aqua
+                      : VColors.warning,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    acceptanceText,
+                    style: TextStyle(
+                      color: acceptance == 'accepted'
+                          ? VColors.aqua
+                          : VColors.warning,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (status != null && !verified) ...[
             const SizedBox(height: 8),
             Row(
@@ -2831,6 +2946,46 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// Non-blocking warning when two independent facts disagree: the order was
+  /// cancelled internally but its carrier shipment is still active. Nothing is
+  /// cancelled or changed automatically; the operator is asked to review.
+  Widget _carrierAttentionCard(Map<String, dynamic> o) {
+    final attention = o['carrierAttention'];
+    if (attention is! Map) return const SizedBox.shrink();
+    final message = attention['message']?.toString().trim();
+    if (message == null || message.isEmpty) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: VColors.danger.withValues(alpha: .07),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: VColors.danger.withValues(alpha: .28)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.report_gmailerrorred,
+            color: VColors.danger,
+            size: 20,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                color: VColors.ink,
+                fontSize: 12,
+                height: 1.4,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -3804,11 +3959,13 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
               ),
               if (actionBusy) const LinearProgressIndicator(),
               if (o['dispatchState'] == 'needs_review')
-                const Padding(
-                  padding: EdgeInsets.only(top: 10),
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
                   child: Text(
-                    'تمت محاولة إرسال الطلب، لكن لم يصل تأكيد نهائي. يجري التحقق من النتيجة، ولا يلزم إعادة الإرسال.',
-                    style: TextStyle(
+                    o['clickSyncState'] == 'manual_review'
+                        ? 'توقّف التحقق التلقائي بعد محاولات محدودة. راجع بوابة شركة التوصيل واربط الشحنة إن وُجدت؛ لا تُعِد الإرسال.'
+                        : 'تمت محاولة إرسال الطلب، لكن لم يصل تأكيد نهائي. يجري التحقق من النتيجة، ولا يلزم إعادة الإرسال.',
+                    style: const TextStyle(
                       color: VColors.danger,
                       fontWeight: FontWeight.w800,
                       fontSize: 11.5,
@@ -3873,6 +4030,7 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
                       shippingState,
                       shippingLabel,
                       verified: o['clickStatusVerified'] == true,
+                      acceptance: o['clickAcceptanceState']?.toString(),
                     ),
                     if (unknownClickStatus) ...[
                       const SizedBox(height: 8),
@@ -4072,6 +4230,10 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       summary,
+                      if (o['carrierAttention'] is Map) ...[
+                        const SizedBox(height: 12),
+                        _carrierAttentionCard(o),
+                      ],
                       if (o['carrierDeletion'] is Map) ...[
                         const SizedBox(height: 12),
                         _deletionAlertCard(o),

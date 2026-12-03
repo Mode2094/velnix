@@ -85,24 +85,24 @@ class _BulkOperationsScreenState extends State<BulkOperationsScreen> {
         ),
       );
     }
-    final ok = r['ok'] == true;
-    final uncertain = r['uncertain'] == true;
-    final label = ok
-        ? 'تم الإرسال'
-        : uncertain
-        ? 'تحتاج مراجعة — ${bulkDispatchReason(r)}'
-        : 'لم يُرسل — ${bulkDispatchReason(r)}';
-    final color = ok
-        ? VColors.aqua
-        : uncertain
-        ? VColors.warning
-        : VColors.danger;
+    final outcome = bulkDispatchOutcome(r);
+    final label = outcome == BulkDispatchOutcome.success
+        ? bulkDispatchSuccessReason(r)
+        : '${bulkDispatchOutcomeLabel(outcome)} — ${bulkDispatchReason(r)}';
+    final color = switch (outcome) {
+      BulkDispatchOutcome.success => VColors.aqua,
+      BulkDispatchOutcome.failed => VColors.danger,
+      BulkDispatchOutcome.needsReview => VColors.warning,
+      BulkDispatchOutcome.unknown => VColors.warning,
+    };
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(
         children: [
           Icon(
-            ok ? Icons.check_circle_outline : Icons.error_outline,
+            outcome == BulkDispatchOutcome.success
+                ? Icons.check_circle_outline
+                : Icons.error_outline,
             size: 16,
             color: color,
           ),

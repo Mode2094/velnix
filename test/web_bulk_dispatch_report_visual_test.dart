@@ -104,7 +104,7 @@ void main() {
     expect(find.text('رقم الطلب'), findsOneWidget);
     expect(find.text('شركة التوصيل'), findsOneWidget);
     expect(find.text('النتيجة'), findsOneWidget);
-    expect(find.text('سبب المشكلة'), findsOneWidget);
+    expect(find.text('السبب'), findsOneWidget);
     expect(find.text('VNX-000123'), findsOneWidget);
     expect(find.text('فشل مؤكد'), findsWidgets);
     expect(find.text('تحتاج مراجعة'), findsWidgets);

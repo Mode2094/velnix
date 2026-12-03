@@ -53,9 +53,9 @@ function clickAmount(amountMinor){
   // added or subtracted here.
   return Number((amountMinor/1000).toFixed(3));
 }
-// Builder for the confirmed production setorder payload. The caller still
-// treats every 2xx and the observed Int64 HTTP 400 as an ambiguous creation:
-// the order must be reconciled against the Click portal, never resent blindly.
+// Builder for the confirmed production setorder payload. The caller classifies
+// the response from its actual content and verifies every unconfirmed outcome
+// with a read-only getorder before asking a human to review.
 function setOrderBody(order,credentials) {
   if(!order||typeof order!=='object'||Array.isArray(order))throw Error('invalid_click_order');
   if(!credentials||typeof credentials!=='object'||Array.isArray(credentials)||typeof credentials.User_Name!=='string'||typeof credentials.User_Pass!=='string'||!credentials.User_Name||!credentials.User_Pass)throw Error('invalid_click_credentials');
@@ -82,20 +82,36 @@ function setOrderBody(order,credentials) {
     Open_Shippment:order.openShipment===true,
   };
 }
-// Classifies a future setorder response without ever claiming a verified
-// creation. The only live setorder response observed so far is HTTP 400 with a
-// .NET Int64 message while the shipment was nevertheless created.
+// Classifies a setorder response from the evidence actually present. Rules:
+//  - 401/credential errors are a definite authentication rejection;
+//  - a definite validation/application rejection is a failure (no creation);
+//  - a 5xx, 408/429 or transport-level failure is UNKNOWN (the request may have
+//    been applied before the error);
+//  - a 2xx is only a confirmed creation when the response carries a positive
+//    numeric Order_ID. A 2xx without that evidence stays ambiguous;
+//  - the observed .NET Int64 HTTP 400 is ambiguous: it is proven to have
+//    created a shipment on 2026-10-19.
+// No branch invents a success body the provider never documented.
 function classifySetOrderResponse(status,json){
   const base=classifyClickResponse(status,json);
   if(base.kind==='authentication_required')return {kind:'auth_required',message:base.message};
+  // A server-side or throttling failure may happen after Click committed the
+  // shipment. It is UNKNOWN even when the body looks like an application error.
+  if(status===408||status===425||status===429||status>=500)return {kind:'ambiguous_creation',message:base.message||null};
   if(base.kind==='application_error'){
     if(typeof base.message==='string'&&base.message.includes(CLICK_AMBIGUOUS_CREATE_MESSAGE))return {kind:'ambiguous_creation',message:base.message};
     return {kind:'rejected',message:base.message};
   }
-  if(base.kind==='framework_error'||base.kind==='http_error')return {kind:'rejected',message:base.message};
-  // Any 2xx without a documented success body may still have created a
-  // shipment. It must never be presented as confirmed.
-  return {kind:'ambiguous_creation',message:null};
+  if(base.kind==='framework_error'){
+    // A framework error on a 2xx is still an unrecognised body, not a success.
+    return status>=200&&status<300?{kind:'ambiguous_creation',message:base.message}:{kind:'rejected',message:base.message};
+  }
+  if(Number.isInteger(status)&&status>=200&&status<300){
+    const orderId=clickOrderIdFromSetOrderResponse(json);
+    if(orderId!==null)return {kind:'created',orderId,message:null};
+    return {kind:'ambiguous_creation',message:null};
+  }
+  return {kind:'rejected',message:base.message};
 }
 function isAmbiguousSetOrderOutcome(status,json){
   return classifySetOrderResponse(status,json).kind==='ambiguous_creation';
@@ -124,11 +140,12 @@ async function exerciseGetOrderRequest(company,credentials,orderId,transport){
 }
 // The verified read-only Click contract. This function never creates, removes
 // or modifies a shipment.
-async function readClickOrder(company,orderRef,userId,transport=fetch){
+async function readClickOrder(company,orderRef,userId,transport=fetch,{timeoutMs=12000}={}){
   assertClickUrl(company);
   const body=getOrderBodyByUserId(orderRef,userId);
   if(typeof transport!=='function')throw Error('click_transport_unavailable');
-  const control=new AbortController(),timer=setTimeout(()=>control.abort(),12000);
+  const budget=Number.isFinite(timeoutMs)&&timeoutMs>0&&timeoutMs<=30000?timeoutMs:12000;
+  const control=new AbortController(),timer=setTimeout(()=>control.abort(),budget);
   try {
     const response=await transport(CLICK_BASE+'/getorder',{method:'POST',redirect:'error',signal:control.signal,
       headers:{Authorization:'client','Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(body)});
@@ -139,10 +156,9 @@ async function readClickOrder(company,orderRef,userId,transport=fetch){
   } finally {clearTimeout(timer);}
 }
 // Production send path, gated by the company's server-side clickSendEnabled
-// flag. The provider never documented a success body, so every 2xx and the
-// observed Int64 HTTP 400 are treated as an ambiguous creation: the caller
-// must review the Click portal and link the existing shipment instead of
-// resending setorder.
+// flag. Returns a confirmed creation only when Click returned a positive
+// Order_ID. All other outcomes are classified, never assumed: the caller can
+// then verify with a read-only getorder before asking a human to review.
 async function sendClickOrder(company,order,credentials,transport=fetch){
   if(!company||company.clickSendEnabled!==true)throw Error('click_send_disabled');
   assertClickUrl(company);
@@ -159,6 +175,10 @@ async function sendClickOrder(company,order,credentials,transport=fetch){
   let json=null;try{json=JSON.parse(buffer.toString('utf8'));}catch(_){json=null;}
   const result=classifySetOrderResponse(response.status,json);
   if(result.kind==='auth_required'){const e=new Error('click_auth_failed');e.code='click_auth_failed';e.httpStatus=response.status;throw e;}
+  if(result.kind==='created'){
+    return {ok:true,clickOrderId:result.orderId,clickOrderRef:body.Client_Serial,
+      clickClientSerial:typeof order.clientSerial==='string'&&order.clientSerial.trim()?order.clientSerial.trim():body.Client_Serial};
+  }
   if(result.kind==='ambiguous_creation'){
     const e=new Error('click_ambiguous_creation');e.code='click_ambiguous_creation';e.httpStatus=response.status;
     e.clickOrderRef=body.Client_Serial;

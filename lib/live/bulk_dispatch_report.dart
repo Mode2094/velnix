@@ -7,7 +7,7 @@ part of 'live_app.dart';
 /// come from the durable per-order results the server returned.
 
 /// Confirmed outcome of one order inside a bulk dispatch.
-enum BulkDispatchOutcome { success, failed, needsReview }
+enum BulkDispatchOutcome { success, failed, needsReview, unknown }
 
 /// Live progress of a running bulk dispatch (shown in the progress window).
 class BulkDispatchProgress {
@@ -77,6 +77,7 @@ class BulkDispatchReport {
     required this.success,
     required this.failed,
     required this.needsReview,
+    this.unknown = 0,
     required this.rows,
     this.operationIds = const [],
     this.interrupted = false,
@@ -86,6 +87,10 @@ class BulkDispatchReport {
   final int success;
   final int failed;
   final int needsReview;
+
+  /// Orders whose carrier outcome never reached the client (a lost chunk or a
+  /// timeout). They are unknown, not failures and not confirmed successes.
+  final int unknown;
   final List<BulkDispatchReportRow> rows;
 
   /// Durable operation ids («سجل عمليات الإرسال») so the result stays reachable
@@ -95,23 +100,29 @@ class BulkDispatchReport {
   /// True when the run stopped before every batch could be confirmed.
   final bool interrupted;
 
-  /// Every requested order was confirmed accepted by the carrier.
+  /// Every requested order was confirmed created at the carrier. This is about
+  /// creation, not Click's later approval.
   bool get allSucceeded =>
       total > 0 &&
       success == total &&
       failed == 0 &&
       needsReview == 0 &&
+      unknown == 0 &&
       !interrupted;
 
-  int get notSucceeded => failed + needsReview;
+  int get notSucceeded => failed + needsReview + unknown;
 }
 
-/// Classifies a single server result row. `ok:false` with `uncertain` (or the
-/// transport/timeout codes) is a result that NEEDS REVIEW — never a definite
-/// failure, never a success. An HTTP 2xx on its own is never a success: only
-/// `ok == true` is.
+/// Classifies a single server result row. `ok:true` is confirmed creation.
+/// A reconciled order is a success even if its durable row was originally
+/// uncertain. `currentState == needs_review` is a known review state; any other
+/// uncertain/transport/timeout code is UNKNOWN — the outcome never reached us.
 BulkDispatchOutcome bulkDispatchOutcome(Map<String, dynamic> r) {
-  if (r['ok'] == true) return BulkDispatchOutcome.success;
+  final state = r['currentState']?.toString() ?? '';
+  if (r['ok'] == true || state == 'sent') return BulkDispatchOutcome.success;
+  if (state == 'needs_review' || r['dispatchReviewReason'] != null) {
+    return BulkDispatchOutcome.needsReview;
+  }
   final code = r['code']?.toString() ?? '';
   if (r['uncertain'] == true ||
       code == 'unavailable' ||
@@ -119,9 +130,34 @@ BulkDispatchOutcome bulkDispatchOutcome(Map<String, dynamic> r) {
       code == 'aborted' ||
       code == 'internal' ||
       code == 'cancelled') {
-    return BulkDispatchOutcome.needsReview;
+    return BulkDispatchOutcome.unknown;
   }
   return BulkDispatchOutcome.failed;
+}
+
+/// Arabic label for a report outcome. «تم اعتمادها» is only used when Click has
+/// actually moved the shipment past its approval gate.
+String bulkDispatchOutcomeLabel(BulkDispatchOutcome outcome) =>
+    switch (outcome) {
+      BulkDispatchOutcome.success => 'تم تأكيد الإرسال',
+      BulkDispatchOutcome.failed => 'فشل مؤكد',
+      BulkDispatchOutcome.needsReview => 'تحتاج مراجعة',
+      BulkDispatchOutcome.unknown => 'نتيجة غير معروفة',
+    };
+
+/// Explains a confirmed creation without overstating carrier acceptance.
+String bulkDispatchSuccessReason(Map<String, dynamic> r) {
+  final acceptance = r['clickAcceptanceState']?.toString();
+  if (acceptance == 'awaiting_approval') {
+    return 'تم إنشاء الشحنة لدى Click — بانتظار الاعتماد';
+  }
+  if (acceptance == 'accepted') {
+    return 'تم اعتماد الشحنة لدى Click';
+  }
+  if (acceptance == 'unknown') {
+    return 'تم إنشاء الشحنة بتأكيد Click — حالتها غير مؤكدة بعد';
+  }
+  return 'تم الإرسال (مؤكد)';
 }
 
 /// Human-readable Arabic reason for a non-success dispatch row.
@@ -148,17 +184,18 @@ String bulkDispatchReason(Map<String, dynamic> r) {
     'invalid-argument' => 'بيانات الإرسال غير صحيحة',
     'aborted' => 'تغيّر قفل الإرسال أثناء العملية — أعد المحاولة',
     'unavailable' =>
-      'تعذّر الوصول إلى شركة التوصيل — النتيجة غير مؤكدة وتحتاج مراجعة',
+      'لم تصل نتيجة مؤكدة — تعذّر الوصول إلى خدمة الإرسال (النتيجة غير معروفة)',
     'deadline-exceeded' =>
-      'انتهت مهلة الإرسال — النتيجة غير مؤكدة وتحتاج مراجعة',
-    'internal' => 'خطأ داخلي أثناء الإرسال — النتيجة غير مؤكدة',
+      'لم تصل نتيجة مؤكدة — انتهت مهلة الإرسال (النتيجة غير معروفة)',
+    'internal' =>
+      'لم تصل نتيجة مؤكدة — خطأ داخلي أثناء الإرسال (النتيجة غير معروفة)',
     _ => '',
   };
   if (known.isNotEmpty) return known;
   final ref = r['id']?.toString() ?? '';
   final diag = code.isEmpty ? ref : '$ref • $code';
   return uncertain
-      ? 'تعذر تحديد السبب بدقة — تحتاج مراجعة (مرجع: $diag)'
+      ? 'لم تصل نتيجة مؤكدة من الشركة — تحقق منها (مرجع: $diag)'
       : 'تعذر تحديد السبب بدقة (مرجع: $diag)';
 }
 
@@ -191,8 +228,10 @@ String _dispatchCompanyLabel(
   return '—';
 }
 
-/// Builds report rows from the merged per-order results, enriched with the order
-/// serial and the delivery-company name from the already-loaded rows / metadata.
+/// Builds one report row per selected order, enriched with the serial and the
+/// delivery-company name from the already-loaded rows / metadata. Success rows
+/// are included so the operator can see every order's current result; the
+/// reason for a success distinguishes creation from Click approval.
 List<BulkDispatchReportRow> bulkDispatchRows(
   List<Map<String, dynamic>> results,
   Map<String, Map<String, dynamic>> byId,
@@ -200,15 +239,26 @@ List<BulkDispatchReportRow> bulkDispatchRows(
 ) {
   final out = <BulkDispatchReportRow>[];
   for (final r in results) {
-    if (bulkDispatchOutcome(r) == BulkDispatchOutcome.success) continue;
     final id = r['id']?.toString() ?? '';
+    final order = byId[id];
+    final enriched = <String, dynamic>{
+      ...r,
+      // The loaded order is fresher than the durable dispatch row.
+      if (order?['dispatchState'] != null)
+        'currentState': order!['dispatchState'],
+      if (order?['clickAcceptanceState'] != null)
+        'clickAcceptanceState': order!['clickAcceptanceState'],
+    };
+    final outcome = bulkDispatchOutcome(enriched);
     out.add(
       BulkDispatchReportRow(
         orderId: id,
         orderNumber: _dispatchSerial(byId, id),
         company: _dispatchCompanyLabel(byId, id, companyNames),
-        outcome: bulkDispatchOutcome(r),
-        reason: bulkDispatchReason(r),
+        outcome: outcome,
+        reason: outcome == BulkDispatchOutcome.success
+            ? bulkDispatchSuccessReason(enriched)
+            : bulkDispatchReason(enriched),
       ),
     );
   }
@@ -220,19 +270,20 @@ String bulkReportText(BulkDispatchReport report) {
   final lines = <String>[
     'تقرير إرسال الطلبات إلى شركة التوصيل',
     'الإجمالي: ${report.total}',
-    'تم الإرسال (مؤكد): ${report.success}',
+    'تم تأكيد الإرسال: ${report.success}',
     'فشل مؤكد: ${report.failed}',
     'تحتاج مراجعة: ${report.needsReview}',
+    'نتيجة غير معروفة: ${report.unknown}',
     if (report.interrupted)
       'ملاحظة: توقّف التنفيذ قبل إتمام كل الدفعات؛ لم تُعد المحاولة تلقائيًا لتجنّب تكرار غير مقصود.',
     if (report.operationIds.isNotEmpty)
       'معرّفات العمليات: ${report.operationIds.join('، ')}',
   ];
   for (final r in report.rows) {
-    final label = r.outcome == BulkDispatchOutcome.needsReview
-        ? 'تحتاج مراجعة'
-        : 'فشل مؤكد';
-    lines.add('${r.orderNumber} | ${r.company} | $label | ${r.reason}');
+    lines.add(
+      '${r.orderNumber} | ${r.company} | '
+      '${bulkDispatchOutcomeLabel(r.outcome)} | ${r.reason}',
+    );
   }
   return lines.join('\n');
 }
@@ -247,16 +298,9 @@ String _csvCell(String value) {
 /// UTF-8 CSV (with a BOM so Excel shows the Arabic correctly) for the report.
 String bulkReportCsv(BulkDispatchReport report) {
   final rows = <List<String>>[
-    ['رقم الطلب', 'شركة التوصيل', 'النتيجة', 'سبب المشكلة'],
+    ['رقم الطلب', 'شركة التوصيل', 'النتيجة', 'السبب'],
     for (final r in report.rows)
-      [
-        r.orderNumber,
-        r.company,
-        r.outcome == BulkDispatchOutcome.needsReview
-            ? 'تحتاج مراجعة'
-            : 'فشل مؤكد',
-        r.reason,
-      ],
+      [r.orderNumber, r.company, bulkDispatchOutcomeLabel(r.outcome), r.reason],
   ];
   final body = rows.map((row) => row.map(_csvCell).join(',')).join('\r\n');
   return '\uFEFF$body\r\n';
@@ -314,7 +358,7 @@ class _BulkDispatchProgressDialogState
               ),
               const SizedBox(height: 8),
               Text(
-                'مقبول لدى الشركة: ${p.accepted}  •  '
+                'تم تأكيد الإرسال: ${p.accepted}  •  '
                 'فشل مؤكد: ${p.failed}  •  '
                 'تحتاج مراجعة: ${p.needsReview}',
                 style: const TextStyle(fontSize: 12, color: VColors.muted),
@@ -346,7 +390,7 @@ class _BulkDispatchSuccessDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('تم إرسال جميع الطلبات بنجاح إلى شركة التوصيل'),
+    title: const Text('تم تأكيد إنشاء جميع الشحنات لدى شركة التوصيل'),
     content: SizedBox(
       width: 420,
       child: Column(
@@ -354,7 +398,8 @@ class _BulkDispatchSuccessDialog extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'تم إرسال ${report.success} من أصل ${report.total} طلبًا.',
+            'تم تأكيد إنشاء ${report.success} شحنة من أصل ${report.total} طلبًا. '
+            'حالة الاعتماد الفعلية تظهر داخل تفاصيل كل طلب.',
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
           if (report.operationIds.isNotEmpty) ...[
@@ -393,6 +438,7 @@ class BulkDispatchReportDialog extends StatefulWidget {
     required this.report,
     this.onOpenOrder,
     this.onVerifyUncertain,
+    this.onRefresh,
   });
 
   final BulkDispatchReport report;
@@ -403,13 +449,18 @@ class BulkDispatchReportDialog extends StatefulWidget {
   final Future<Map<String, dynamic>> Function(List<String> ids)?
   onVerifyUncertain;
 
+  /// Rebuilds the report from the freshly refreshed orders after reconciliation,
+  /// so the window never keeps showing a stale result. Never resends anything.
+  final Future<BulkDispatchReport?> Function()? onRefresh;
+
   @override
   State<BulkDispatchReportDialog> createState() =>
       BulkDispatchReportDialogState();
 }
 
 class BulkDispatchReportDialogState extends State<BulkDispatchReportDialog> {
-  late bool _showFailed = widget.report.rows.isNotEmpty;
+  late BulkDispatchReport _report = widget.report;
+  late bool _showFailed = _report.rows.isNotEmpty;
   bool _verifying = false;
   String? _verifyMessage;
 
@@ -417,8 +468,10 @@ class BulkDispatchReportDialogState extends State<BulkDispatchReportDialog> {
     final verify = widget.onVerifyUncertain;
     if (verify == null || _verifying) return;
     final ids = [
-      for (final r in widget.report.rows)
-        if (r.outcome == BulkDispatchOutcome.needsReview) r.orderId,
+      for (final r in _report.rows)
+        if (r.outcome == BulkDispatchOutcome.needsReview ||
+            r.outcome == BulkDispatchOutcome.unknown)
+          r.orderId,
     ];
     if (ids.isEmpty) return;
     setState(() {
@@ -438,25 +491,35 @@ class BulkDispatchReportDialogState extends State<BulkDispatchReportDialog> {
       return;
     }
     if (!mounted) return;
+    BulkDispatchReport? refreshed;
+    try {
+      refreshed = await widget.onRefresh?.call();
+    } catch (_) {
+      refreshed = null;
+    }
     final confirmed = ((result['confirmed'] as List?) ?? const [])
         .map((e) => e.toString())
         .toSet();
     final review = (result['review'] as num?)?.toInt() ?? 0;
     setState(() {
       _verifying = false;
+      if (refreshed != null) {
+        _report = refreshed;
+        _showFailed = _report.rows.isNotEmpty;
+      }
       _verifyMessage = confirmed.isEmpty
-          ? 'لم يُعثر على أي شحنة مؤكدة لدى الشركة؛ لا يزال $review طلبًا تحتاج مراجعة. لم يُعَد إرسال أي طلب.'
+          ? 'لم يُعثر على أي شحنة مؤكدة لدى الشركة؛ لا يزال $review طلبًا يحتاج مراجعة. لم يُعَد إرسال أي طلب.'
           : 'تم تأكيد ${confirmed.length} شحنة لدى الشركة، وتبقى $review تحتاج مراجعة. لم يُعَد إرسال أي طلب.';
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final report = widget.report;
+    final report = _report;
     return AlertDialog(
       title: const Text('نتيجة إرسال الطلبات إلى شركة التوصيل'),
       content: SizedBox(
-        width: 720,
+        width: 760,
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -467,11 +530,23 @@ class BulkDispatchReportDialogState extends State<BulkDispatchReportDialog> {
                 runSpacing: 6,
                 children: [
                   _stat('الإجمالي', report.total, VColors.ink),
-                  _stat('تم الإرسال (مؤكد)', report.success, VColors.aqua),
+                  _stat('تم تأكيد الإرسال', report.success, VColors.aqua),
                   _stat('فشل مؤكد', report.failed, VColors.danger),
                   _stat('تحتاج مراجعة', report.needsReview, VColors.warning),
+                  if (report.unknown > 0)
+                    _stat('غير معروفة', report.unknown, VColors.warning),
                 ],
               ),
+              if (report.allSucceeded) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'تم تأكيد إنشاء ${report.success} شحنة من أصل ${report.total} طلبًا.',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: VColors.aqua,
+                  ),
+                ),
+              ],
               if (report.interrupted) ...[
                 const SizedBox(height: 8),
                 const Text(
@@ -491,7 +566,7 @@ class BulkDispatchReportDialogState extends State<BulkDispatchReportDialog> {
               ],
               if (_showFailed && report.rows.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                _table(),
+                _table(report),
               ],
               if (_verifyMessage != null) ...[
                 const SizedBox(height: 10),
@@ -509,7 +584,7 @@ class BulkDispatchReportDialogState extends State<BulkDispatchReportDialog> {
           TextButton(
             onPressed: () => setState(() => _showFailed = !_showFailed),
             child: Text(
-              _showFailed ? 'إخفاء الطلبات غير الناجحة' : 'عرض الطلبات الفاشلة',
+              _showFailed ? 'إخفاء تفاصيل الطلبات' : 'عرض تفاصيل الطلبات',
             ),
           ),
         TextButton(
@@ -529,7 +604,8 @@ class BulkDispatchReportDialogState extends State<BulkDispatchReportDialog> {
           },
           child: const Text('تنزيل التقرير (CSV)'),
         ),
-        if (report.needsReview > 0 && widget.onVerifyUncertain != null)
+        if ((report.needsReview > 0 || report.unknown > 0) &&
+            widget.onVerifyUncertain != null)
           TextButton(
             onPressed: _verifying ? null : _verify,
             child: _verifying
@@ -559,7 +635,7 @@ class BulkDispatchReportDialogState extends State<BulkDispatchReportDialog> {
     ],
   );
 
-  Widget _table() => Container(
+  Widget _table(BulkDispatchReport report) => Container(
     decoration: BoxDecoration(
       border: Border.all(color: VColors.line),
       borderRadius: BorderRadius.circular(8),
@@ -580,21 +656,22 @@ class BulkDispatchReportDialogState extends State<BulkDispatchReportDialog> {
             _cell('رقم الطلب', header: true),
             _cell('شركة التوصيل', header: true),
             _cell('النتيجة', header: true),
-            _cell('سبب المشكلة', header: true),
+            _cell('السبب', header: true),
           ],
         ),
-        for (final r in widget.report.rows)
+        for (final r in report.rows)
           TableRow(
             children: [
               _cell(r.orderNumber, onTap: r.orderId.isEmpty ? null : r.orderId),
               _cell(r.company, onTap: r.orderId.isEmpty ? null : r.orderId),
               _cell(
-                r.outcome == BulkDispatchOutcome.needsReview
-                    ? 'تحتاج مراجعة'
-                    : 'فشل مؤكد',
-                color: r.outcome == BulkDispatchOutcome.needsReview
-                    ? VColors.warning
-                    : VColors.danger,
+                bulkDispatchOutcomeLabel(r.outcome),
+                color: switch (r.outcome) {
+                  BulkDispatchOutcome.success => VColors.aqua,
+                  BulkDispatchOutcome.failed => VColors.danger,
+                  BulkDispatchOutcome.needsReview => VColors.warning,
+                  BulkDispatchOutcome.unknown => VColors.warning,
+                },
                 onTap: r.orderId.isEmpty ? null : r.orderId,
               ),
               _cell(

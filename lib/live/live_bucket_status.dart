@@ -154,16 +154,16 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
           color: const Color(0xFFB52B3F),
           count: countOf(operations, 'needs_review'),
           facet: 'dispatch',
-          note: 'نتيجة إرسال غير مؤكدة',
+          note: 'نتيجة إرسال غير مؤكدة أو توقف التحقق',
         ),
         _StatusTile(
           wire: 'sent',
-          label: 'تم تأكيد الإرسال',
+          label: 'تم تأكيد إنشاء الشحنة',
           icon: Icons.mark_email_read_outlined,
           color: const Color(0xFF006D55),
           count: countOf(operations, 'confirmed'),
           facet: 'dispatch',
-          note: 'أُرسلت الشحنة للشركة',
+          note: 'شحنة موجودة لدى الشركة؛ الاعتماد يظهر في تفاصيل الطلب',
         ),
       ];
       // Carrier vocabulary, only from the shipping facet.

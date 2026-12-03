@@ -45,7 +45,8 @@ async function ready(id){
 const WAITING={status:200,json:{result:{Stat_App_Nm:'قيد انتظار الموافقة',Status_Date:'2026-10-19T09:00:00',Ord_Status_Note:'x',Ord_Amt_Duo:0,Ord_Ship_Discount:0,Ord_Will_Pay_Amt:1}}};
 
 test('a 503 after potential receipt keeps needs_review, persists the reference, and never resends',async()=>{
-  sendCalls=0;sendError=Object.assign(new Error('click_send_rejected'),{code:'click_send_rejected',httpStatus:503});
+  sendCalls=0;readCalls=0;readError=null;readResponse=null;
+  sendError=Object.assign(new Error('click_send_rejected'),{code:'click_send_rejected',httpStatus:503});
   const ref=await ready('fault_503');
   await assert.rejects(dispatch(ref.id),{code:'unavailable'});
   assert.equal(sendCalls,1);
@@ -58,28 +59,27 @@ test('a 503 after potential receipt keeps needs_review, persists the reference, 
   sendError=null;
 });
 
-test('a timeout after potential receipt is recovered by a read-only getorder and never resends',async()=>{
+test('an ambiguous send is resolved immediately by one read-only getorder and never resends',async()=>{
   sendCalls=0;readCalls=0;readError=null;readResponse=WAITING;
   sendError=Object.assign(new Error('click_ambiguous_creation'),{code:'click_ambiguous_creation',httpStatus:400});
   const ref=await ready('fault_timeout');
-  await assert.rejects(dispatch(ref.id),{code:'unavailable'});
+  const result=await dispatch(ref.id);
+  assert.equal(result.ok,true);
   assert.equal(sendCalls,1);
-  assert.equal((await ref.get()).data().dispatchState,'needs_review');
-  // The next verification read finds the shipment at Click.
-  const r=await sync(ref.id);
-  assert.equal(r.shippingStatus,'awaitingPickup');
+  assert.equal(readCalls,1,'exactly one verification read is attempted');
   const data=(await ref.get()).data();
   assert.equal(data.dispatchState,'sent','a confirmed read resolves the uncertain send');
   assert.equal(data.status,'ready'); // internal status preserved across recovery
   assert.equal(data.shippingStatusSource,'click_api');
-  assert.equal(sendCalls,1,'recovery never calls setorder again');
-  assert.equal(readCalls,1);
+  assert.equal(data.clickAcceptanceState,'awaiting_approval','the approval gate is not presented as accepted');
+  assert.equal(sendCalls,1,'verification never calls setorder again');
   sendError=null;
 });
 
-test('a connection drop mid-request keeps needs_review and is never treated as success',async()=>{
+test('a connection drop with an inconclusive read keeps needs_review and is never treated as success',async()=>{
   sendCalls=0;readCalls=0;
   sendError=Object.assign(new Error('socket hang up'),{code:'ECONNRESET'});
+  readError=Object.assign(new Error('timeout'),{name:'AbortError'});
   const ref=await ready('fault_drop');
   await assert.rejects(dispatch(ref.id),{code:'unavailable'});
   const data=(await ref.get()).data();
@@ -87,6 +87,13 @@ test('a connection drop mid-request keeps needs_review and is never treated as s
   assert.notEqual(data.status,'dispatched');
   assert.match(data.syncError,/غير مؤكدة/);
   assert.equal(sendCalls,1);
+  // A later read-only verification finds the shipment and resolves it without
+  // a second setorder.
+  readError=null;readResponse=WAITING;
+  await sync(ref.id);
+  const resolved=(await ref.get()).data();
+  assert.equal(resolved.dispatchState,'sent');
+  assert.equal(sendCalls,1,'the late reconciliation never re-sends');
   sendError=null;
 });
 

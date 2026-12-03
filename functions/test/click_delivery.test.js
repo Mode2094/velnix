@@ -85,9 +85,10 @@ test('the observed HTTP 400 Int64 response is an ambiguous creation, never a suc
   assert.equal(isAmbiguousSetOrderOutcome(400,observed),true);
   assert.equal(classifySetOrderResponse(401,{error:{Message:'بيانات مستخدم غير صحيحة'}}).kind,'auth_required');
   assert.equal(classifySetOrderResponse(400,{error:{Message:'validation failed'}}).kind,'rejected');
-  assert.equal(classifySetOrderResponse(500,{error:{Message:'boom'}}).kind,'rejected');
+  assert.equal(classifySetOrderResponse(500,{error:{Message:'boom'}}).kind,'ambiguous_creation');
   assert.equal(classifySetOrderResponse(200,{}).kind,'ambiguous_creation');
-  assert.equal(classifySetOrderResponse(200,{Order_ID:1318368}).kind,'ambiguous_creation');
+  assert.equal(classifySetOrderResponse(200,{Order_ID:1318368}).kind,'created');
+  assert.equal(classifySetOrderResponse(200,{Order_ID:0}).kind,'ambiguous_creation');
 });
 test('only a numeric positive Order_ID is extracted; no other identifier key is invented',()=>{
   assert.equal(clickOrderIdFromSetOrderResponse({Order_ID:1318368}),1318368);
@@ -125,7 +126,7 @@ test('the observed setorder 400/200 outcomes are ambiguous creations that carry 
   const order={id:'order-1',clientSerial:'VNX-CLICK-TEST-20261019-d',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000};
   const creds={User_Name:'local-user',User_Pass:'local-pass'};
   const observed={error:{Message:"The cast to value type 'System.Int64' failed because the materialized value is null."}};
-  for(const [status,payload] of [[400,observed],[200,{}]]){
+  for(const [status,payload] of [[400,observed],[200,{}],[500,{error:{Message:'server error'}}]]){
     let received;
     const transport=async(url,options)=>{received={url,options};return new Response(JSON.stringify(payload),{status,headers:{'content-type':'application/json'}})};
     await assert.rejects(sendClickOrder(enabled,order,creds,transport),(e)=>{
@@ -139,6 +140,17 @@ test('the observed setorder 400/200 outcomes are ambiguous creations that carry 
     assert.deepEqual(JSON.parse(received.options.body).Client_Serial,'VNX-CLICK-TEST-20261019-d');
   }
 });
+test('a setorder response that carries a positive Order_ID is a confirmed creation',async()=>{
+  const enabled={...company,clickSendEnabled:true};
+  const order={id:'order-1',clientSerial:'VNX-CLICK-TEST-20261019-d',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000};
+  const creds={User_Name:'local-user',User_Pass:'local-pass'};
+  const transport=async()=>new Response(JSON.stringify({Order_ID:1318368}),{status:200,headers:{'content-type':'application/json'}});
+  const out=await sendClickOrder(enabled,order,creds,transport);
+  assert.equal(out.ok,true);
+  assert.equal(out.clickOrderId,1318368);
+  assert.equal(out.clickOrderRef,'VNX-CLICK-TEST-20261019-d');
+  assert.equal(out.clickClientSerial,'VNX-CLICK-TEST-20261019-d');
+});
 test('setorder auth and validation rejections stay distinct and never report a created shipment',async()=>{
   const enabled={...company,clickSendEnabled:true};
   const order={id:'order-1',clientSerial:'VNX-CLICK-TEST-20261019-d',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000};
@@ -146,5 +158,5 @@ test('setorder auth and validation rejections stay distinct and never report a c
   const respond=(body,status)=>async()=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
   await assert.rejects(sendClickOrder(enabled,order,creds,respond({error:{Message:'بيانات مستخدم غير صحيحة'}},401)),(e)=>{assert.equal(e.code,'click_auth_failed');assert.equal(e.clickOrderRef,undefined);return true;});
   await assert.rejects(sendClickOrder(enabled,order,creds,respond({error:{Message:'validation failed'}},400)),(e)=>{assert.equal(e.code,'click_send_rejected');return true;});
-  await assert.rejects(sendClickOrder(enabled,order,creds,respond({error:{Message:'server error'}},500)),(e)=>{assert.equal(e.code,'click_send_rejected');return true;});
+  await assert.rejects(sendClickOrder(enabled,order,creds,respond({error:{Message:'server error'}},500)),(e)=>{assert.equal(e.code,'click_ambiguous_creation');return true;});
 });

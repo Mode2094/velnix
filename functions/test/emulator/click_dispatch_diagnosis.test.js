@@ -67,13 +67,14 @@ test('the ambiguous Int64 HTTP 400 also keeps needs_review and never claims a co
   sendError=null;
 });
 
-test('a 401 authentication failure is a rejection, not an uncertain send: idle and no shipment reference leak',async()=>{
-  sendCalls=0;sendError=Object.assign(new Error('click_auth_failed'),{code:'click_auth_failed',httpStatus:401});
+test('a 401 authentication failure is a definite rejection: idle with no shipment reference leak',async()=>{
+  sendCalls=0;readCalls=0;sendError=Object.assign(new Error('click_auth_failed'),{code:'click_auth_failed',httpStatus:401});
   const ref=await ready();
   const err=await dispatch(ref.id).then(()=>({ok:true}),e=>({ok:false,code:e.code}));
-  assert.equal(err.code,'unavailable','a vendor attempt that failed at auth is still treated as uncertain (transport reached the vendor)');
+  assert.equal(err.code,'failed-precondition','a rejected credential never creates a shipment');
   const d=(await ref.get()).data();
-  assert.equal(d.dispatchState,'needs_review');
+  assert.equal(d.dispatchState,'idle');
+  assert.equal(readCalls,0,'a definite rejection needs no verification read');
   assert.equal(sendCalls,1);
   sendError=null;
 });
@@ -115,17 +116,19 @@ test('pressing send twice while the first attempt is in flight reaches Click exa
 });
 
 test('a needs_review order is resolved by a read-only getorder and never re-sends setorder',async()=>{
-  sendCalls=0;readCalls=0;readError=null;readResponse=WAITING;
+  sendCalls=0;readCalls=0;readError=Object.assign(new Error('timeout'),{name:'AbortError'});
   sendError=Object.assign(new Error('click_ambiguous_creation'),{code:'click_ambiguous_creation'});
   const ref=await ready();
   await dispatch(ref.id).catch(()=>{});
   assert.equal((await ref.get()).data().dispatchState,'needs_review');
   const sendsAfterFail=sendCalls;
+  readError=null;readResponse=WAITING;
   const r=await sync(ref.id);
   assert.equal(r.shippingStatus,'awaitingPickup');
   const d=(await ref.get()).data();
   assert.equal(d.dispatchState,'sent','the confirmed read resolves the review state');
   assert.equal(d.status,'ready'); // internal status preserved across resolution
+  assert.equal(d.clickAcceptanceState,'awaiting_approval');
   assert.equal(sendCalls,sendsAfterFail,'recovery never calls setorder again');
   sendError=null;
 });

@@ -60,12 +60,14 @@ async function clickOrder(id,over={}){
     quantity:1,amountMinor:1000,createdBy:'click_gm',status:'ready',dispatchState:'idle',companyId:'click_fixture',revision:0,...over});
   return ref;
 }
-test('an ambiguous Click create keeps needs_review, stores the exact merchant reference and blocks a resend',async()=>{
-  clickSendCalls=0;
+test('an ambiguous Click create with an inconclusive read keeps needs_review, stores the exact merchant reference and blocks a resend',async()=>{
+  clickSendCalls=0;clickReadCalls=0;
   clickSendError=Object.assign(new Error('click_ambiguous_creation'),{code:'click_ambiguous_creation',clickOrderRef:'REF-AMBIGUOUS-SEND',clickClientSerial:'SERIAL-AMBIGUOUS-SEND'});
+  clickReadError=Object.assign(new Error('timeout'),{name:'AbortError'});
   const ref=await clickOrder('click_ambiguous');
   await assert.rejects(dispatch(ref.id),{code:'unavailable'});
   assert.equal(clickSendCalls,1,'exactly one carrier attempt is allowed');
+  assert.equal(clickReadCalls,1,'one bounded read-only verification is attempted');
   const afterFirst=(await ref.get()).data();
   assert.equal(afterFirst.dispatchState,'needs_review');
   assert.match(afterFirst.syncError,/Click قد يكون أنشأ الشحنة/);
@@ -75,7 +77,7 @@ test('an ambiguous Click create keeps needs_review, stores the exact merchant re
   assert.equal(clickSendCalls,1,'the review state must block an automatic resend');
   assert.equal((await ref.collection('events').where('action','==','dispatch_attempt_failed').get()).size,1);
   assert.equal((await db.collection('auditEvents').where('entityId','==',ref.id).where('action','==','order.dispatch_attempt_failed').get()).size,1);
-  clickSendError=null;
+  clickSendError=null;clickReadError=null;
 });
 test('a pre-send credential failure never starts the carrier call and stays safe to retry',async()=>{
   clickSendCalls=0;clickReadCalls=0;
@@ -98,17 +100,19 @@ test('a pre-send credential failure never starts the carrier call and stays safe
     await db.doc('companySecrets/click_fixture').set(backup);
   }
 });
-test('a non-ambiguous dispatch failure still persists the deterministic merchant reference',async()=>{
+test('a transient dispatch failure persists the deterministic merchant reference for verification',async()=>{
   clickSendCalls=0;clickReadCalls=0;
-  // A transport-style rejection (not the Int64 ambiguous case) must still keep
-  // VNX-<docId> so the shipment can be verified later with a read-only getorder.
+  // A 503 is not a rejection: the shipment may exist. It must keep the exact
+  // reference so a read-only getorder can verify it later.
   clickSendError=Object.assign(new Error('click_send_rejected'),{code:'click_send_rejected',httpStatus:503});
+  clickReadError=Object.assign(new Error('timeout'),{name:'AbortError'});
   const ref=await clickOrder('click_rejected_ref');
   await assert.rejects(dispatch(ref.id),{code:'unavailable'});
   const data=(await ref.get()).data();
   assert.equal(data.dispatchState,'needs_review');
   assert.equal(data.clickOrderRef,'VNX-'+ref.id,'the deterministic reference is persisted before any read');
   assert.ok(data.nextClickSyncAt,'the failed dispatch is scheduled for automatic verification');
+  clickSendError=null;clickReadError=null;
 });
 test('a confirmed read auto-resolves an uncertain dispatch without creating a shipment',async()=>{
   clickSendCalls=0;clickReadCalls=0;clickReadError=null;clickReadResponse={status:200,json:REAL_CLICK_RESPONSE};
@@ -242,14 +246,41 @@ test('a stale Click status cannot replace a newer API-confirmed state',async()=>
   assert.equal(data.shippingStatus,'delivered');assert.equal(data.shippingStatusSource,'click_api');
   assert.equal((await ref.collection('events').where('action','==','click_status_stale').get()).size,1);
 });
+test('a definite Click rejection never leaves a review state or a phantom shipment',async()=>{
+  clickSendCalls=0;clickReadCalls=0;clickReadError=null;
+  clickSendError=Object.assign(new Error('click_send_rejected'),{code:'click_send_rejected',httpStatus:400,code2:'validation'});
+  const ref=await clickOrder('click_definite_rejection');
+  await assert.rejects(dispatch(ref.id),{code:'failed-precondition'});
+  assert.equal(clickSendCalls,1);
+  assert.equal(clickReadCalls,0,'a definite rejection does not need a verification read');
+  const data=(await ref.get()).data();
+  assert.equal(data.dispatchState,'idle','a definite rejection is safe to retry after fixing the data');
+  assert.match(data.syncError,/رفض Click بيانات الشحنة/);
+  assert.equal((await ref.collection('events').where('action','==','dispatch_attempt_rejected').get()).size,1);
+  clickSendError=null;
+});
 test('the same Click status date with a different state is a conflict, not an overwrite',async()=>{
   clickReadCalls=0;clickReadError=null;clickReadResponse={status:200,json:REAL_CLICK_RESPONSE};
   const ref=await clickOrder('click_sync_conflict',{status:'dispatched',dispatchState:'sent',providerOrderId:'1318368',clickOrderRef:'VNX-CLICK-TEST-20261019-d',shippingStatus:'delivered',shippingStatusSource:'click_api',clickStatusDate:'2026-10-19T00:00:00',clickStatusDateMs:Date.parse('2026-10-19T00:00:00Z')});
   const result=await sync(ref.id);
-  assert.equal(result.applied,false);assert.equal(result.ignored,'status_conflict');
+  assert.equal(result.applied,false);assert.equal(result.ignored,'terminal_regression');
   const data=(await ref.get()).data();
   assert.equal(data.shippingStatus,'delivered');assert.equal(data.shippingStatusSource,'click_api');
   assert.equal((await ref.collection('events').where('action','==','click_status_conflict').get()).size,1);
+});
+test('a same-day forward Click transition is accepted instead of being lost as a conflict',async()=>{
+  clickReadCalls=0;clickReadError=null;
+  // Click's Status_Date is date-only; the real VNX-000003 case moved
+  // awaitingPickup -> في الشحن on the same day and was discarded.
+  clickReadResponse={status:200,json:{result:{Stat_App_Nm:'في الشحن',Status_Date:'2026-10-19T00:00:00',Ord_Status_Note:'x',Ord_Amt_Duo:0,Ord_Ship_Discount:0,Ord_Will_Pay_Amt:1}}};
+  const ref=await clickOrder('click_sync_same_day_forward',{status:'dispatched',dispatchState:'sent',providerOrderId:'1318368',clickOrderRef:'VNX-CLICK-TEST-20261019-d',shippingStatus:'awaitingPickup',shippingStatusSource:'click_api',clickStatusDate:'2026-10-19T00:00:00',clickStatusDateMs:Date.parse('2026-10-19T00:00:00Z')});
+  const result=await sync(ref.id);
+  assert.equal(result.applied,true);
+  assert.equal(result.shippingStatus,'outForDelivery');
+  const data=(await ref.get()).data();
+  assert.equal(data.shippingStatus,'outForDelivery');
+  assert.equal(data.clickAcceptanceState,'accepted','a forward state means Click passed the approval gate');
+  assert.equal((await ref.collection('events').where('action','==','click_status_synced').get()).size,1);
 });
 test('a missing status date cannot overwrite an API-confirmed state',async()=>{
   clickReadCalls=0;clickReadError=null;clickReadResponse={status:200,json:{result:{Stat_App_Nm:'قيد انتظار الموافقة',Ord_Amt_Duo:0,Ord_Ship_Discount:0,Ord_Will_Pay_Amt:1}}};
@@ -264,7 +295,7 @@ test('a failed or timed-out Click read leaves the local state untouched and clea
   await assert.rejects(sync(ref.id),{code:'unavailable'});
   const data=(await ref.get()).data();
   assert.equal(data.shippingStatus,'awaitingPickup');assert.equal(data.shippingStatusSource,'click_api');
-  assert.equal(data.clickSyncLockId,undefined);assert.match(data.syncError,/تعذر الاتصال بشركة التوصيل|تعذرت مزامنة/);
+  assert.equal(data.clickSyncLockId,undefined);assert.match(data.syncError,/تعذر التحقق من حالة الشحنة|تعذر الاتصال بشركة التوصيل|تعذرت مزامنة/);
   assert.equal((await ref.collection('events').where('action','==','click_sync_failed').get()).size,1);
   assert.equal(clickReadCalls,1,'no retry is attempted');
   clickReadError=null;
