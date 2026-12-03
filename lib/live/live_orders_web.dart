@@ -19,17 +19,17 @@ class _WebOrdersView extends StatelessWidget {
   static const _headerBlue = Color(0xFFD7E6F7);
   static const _headerBlue2 = Color(0xFFCDE0F5);
   static const _cellLine = Color(0xFFD9E1EC);
-  static const _rowHeight = 46.0;
-  static const _headerHeight = 46.0;
+  static const _rowHeight = 44.0;
+  static const _headerHeight = 42.0;
 
   // Compact, ERP-style filter metrics. The bar renders as a dense, even grid:
   // the layout picks the largest column count whose cells stay at or above
   // [_minCellW], then stretches the cells to fill the row, so the whole filter
   // area stays within two or three short rows at any desktop width and the data
   // grid keeps the vertical space instead.
-  static const double _minCellW = 124;
-  static const double _fieldH = 40;
-  static const double _facetGap = 6;
+  static const double _minCellW = 118;
+  static const double _fieldH = 36;
+  static const double _facetGap = 5;
 
   /// The shared compact text style for filter fields and their labels.
   static const _labelStyle = TextStyle(fontSize: 12.5);
@@ -39,19 +39,24 @@ class _WebOrdersView extends StatelessWidget {
   static const _columns = <_WebCol>[
     _WebCol(key: 'select', label: '', width: 40, sortable: false),
     _WebCol(key: 'serial', label: '#', width: 42, sortable: false, ltr: true),
-    _WebCol(key: 'orderNumber', label: 'رقم الطلب', width: 90, ltr: true),
-    _WebCol(key: 'barcode', label: 'الباركود (المطبوع)', width: 134, ltr: true),
+    // One merged reference column: the sequential number and the printed
+    // barcode are the SAME value for every order created since the sequence
+    // counter, so the old second «الباركود (المطبوع)» column was pure
+    // duplication. Its width is spent here (full `VNX-000031` never clips) and
+    // on the columns below. Legacy orders whose barcode differs from the serial
+    // still show that barcode as a small second line (see `_bodyCell`).
+    _WebCol(key: 'orderNumber', label: 'رقم الطلب', width: 132, ltr: true),
     _WebCol(key: 'source', label: 'المصدر', width: 74),
-    _WebCol(key: 'customer', label: 'العميل / الاسم', width: 112),
+    _WebCol(key: 'customer', label: 'العميل / الاسم', width: 140),
     _WebCol(key: 'phone', label: 'رقم الهاتف', width: 104, ltr: true),
-    _WebCol(key: 'product', label: 'المنتج', width: 116),
+    _WebCol(key: 'product', label: 'المنتج', width: 150),
     _WebCol(key: 'creator', label: 'المنشئ', width: 76),
     _WebCol(key: 'city', label: 'المحافظة', width: 84),
     _WebCol(key: 'area', label: 'المنطقة', width: 84),
     _WebCol(key: 'amount', label: 'السعر', width: 76, ltr: true),
     _WebCol(key: 'company', label: 'شركة التوصيل', width: 108),
     _WebCol(key: 'status', label: 'الحالة', width: 84),
-    _WebCol(key: 'note', label: 'ملاحظات', width: 92),
+    _WebCol(key: 'note', label: 'ملاحظات', width: 122),
     _WebCol(key: 'createdAt', label: 'تاريخ الطلب', width: 122, ltr: true),
   ];
 
@@ -97,7 +102,11 @@ class _WebOrdersView extends StatelessWidget {
   // ---------------------------------------------------------------- helpers
 
   String _text(Map<String, dynamic> o, String key) => switch (key) {
-    'orderNumber' => o['orderNumber']?.toString() ?? '—',
+    // The full human/scannable reference: the sequential `VNX-000031` when
+    // present, otherwise the legacy `VNX-<id>`. Drives both the cell and the
+    // grid's client-side sort, so sorting by «رقم الطلب» also orders by the
+    // printed barcode — they are the same value for current orders.
+    'orderNumber' => orderDisplayNumber(o),
     'barcode' => orderBarcodeLabel(o),
     'source' => o['pageName']?.toString() ?? '—',
     'customer' => o['customer']?.toString() ?? '—',
@@ -253,68 +262,200 @@ class _WebOrdersView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _topBar(context),
-        if (state.widget.sectionMode) _countersStrip(context),
-        _toolbar(context),
+        // 1) one header bar: title • store • counters • global search • tools
+        _headerBar(context),
+        // 2) every filter facet, labels above the controls
+        _filtersBar(context),
         if (state._deletion != null) state._deletionBanner(),
-        // Always visible: the bulk actions never disappear, so selecting and then
-        // scrolling never hides print / status / send / dispatch log.
+        // 3) one pinned bulk-operations row (print / status / send / log)
         _operationsBar(context),
+        // 4) the data grid takes everything that is left
         Expanded(child: _table(context)),
       ],
     );
   }
 
-  // ------------------------------------------------- web section counters
+  // ------------------------------------------------------------- header bar
 
-  /// Compact summary that replaces the old nine status cards: the store-wide
-  /// total (from the dashboard aggregate, never recomputed here) next to the
-  /// number of orders matching the current filters. The matching value is the
-  /// loaded result set; a trailing "+" marks that more pages exist, so the
-  /// number is never presented as an exact total it is not.
-  Widget _countersStrip(BuildContext context) {
+  /// The single top bar. It merges what used to be two stacked header rows
+  /// (title row + store row) plus a separate counters strip, and drops the
+  /// duplicated «تحديث» / «إضافة» actions that each appeared twice. Right (RTL):
+  /// the section title, the store identity and the counters. Middle: the global
+  /// search, which fills what used to be a dead gap between the two groups and
+  /// saves a whole row above the table. Left: the essential tools — scan,
+  /// refresh, add, and (for a dashboard section) the carrier statement
+  /// reconciliation. Every control keeps its function; only the repeats are gone,
+  /// so the grid starts higher without hiding anything.
+  Widget _headerBar(BuildContext context) {
     final total = state.widget.sectionTotal;
     final matching = '${state.rows.length}${state.more ? '+' : ''}';
+    final info = <Widget>[
+      Text(
+        'قائمة الطلبات',
+        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+          fontWeight: FontWeight.w900,
+          color: VColors.ink,
+        ),
+      ),
+      const Text('•', style: TextStyle(color: VColors.muted)),
+      Text(
+        _sectionLabel(),
+        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w900,
+          color: VColors.ink,
+        ),
+      ),
+      const Text('•', style: TextStyle(color: VColors.muted)),
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.storefront_outlined, color: VColors.brand, size: 20),
+          const SizedBox(width: 6),
+          Text(
+            state.webStoreName ?? 'Velnix',
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w900,
+              color: VColors.brand,
+            ),
+          ),
+        ],
+      ),
+      if (total != null)
+        _statChip(
+          icon: Icons.receipt_long_outlined,
+          label: 'إجمالي المتجر',
+          value: '$total',
+          strong: true,
+        ),
+      _statChip(
+        icon: Icons.filter_alt_outlined,
+        label: 'المطابق',
+        value: matching,
+      ),
+      if (state.busy)
+        const SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+    ];
+    final tools = <Widget>[
+      _filterActionButton(
+        icon: Icons.filter_alt_off_outlined,
+        label: 'مسح الفلاتر',
+        onPressed: state.busy ? null : state.webClearFilters,
+      ),
+      const SizedBox(width: 8),
+      _qrButton(),
+      const SizedBox(width: 8),
+      _refreshButton(),
+      if (state.widget.sectionMode) ...[
+        const SizedBox(width: 8),
+        OutlinedButton.icon(
+          onPressed: () => showDialog<void>(
+            context: context,
+            builder: (_) => _CarrierReconciliationDialog(
+              rows: state.rows,
+              companyNames: state.webCompanyNames,
+            ),
+          ),
+          icon: const Icon(Icons.rule_folder_outlined, size: 18),
+          label: const Text('مطابقة كشوف الشركة'),
+        ),
+      ],
+      const SizedBox(width: 8),
+      FilledButton.icon(
+        onPressed: () => _create(context),
+        icon: const Icon(Icons.add, size: 18),
+        label: const Text('إضافة طلب'),
+      ),
+    ];
     return Container(
       color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          _counterChip(
-            icon: Icons.receipt_long_outlined,
-            label: 'إجمالي جميع طلبات المتجر',
-            value: total == null ? '—' : '$total',
-            strong: true,
-          ),
-          _counterChip(
-            icon: Icons.filter_alt_outlined,
-            label: 'المطابق للفلتر الحالي',
-            value: matching,
-          ),
-          if (state.busy)
-            const Padding(
-              padding: EdgeInsetsDirectional.only(start: 4),
-              child: SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final search = ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 220, maxWidth: 380),
+            child: _searchBox(context),
+          );
+          // Wide desktop: one true top bar with the search spanning the middle.
+          // A Wrap (never a fixed Row) keeps the strip overflow-safe: when a
+          // dashboard section adds the reconciliation button the tools simply
+          // drop to a second short line instead of clipping. Narrower: the
+          // search moves to its own line so nothing overlaps.
+          if (box.maxWidth >= 1080) {
+            return Wrap(
+              alignment: WrapAlignment.start,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 14,
+              runSpacing: 8,
+              children: [
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: info,
+                ),
+                search,
+                Wrap(
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: tools,
+                ),
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Wrap(
+                      spacing: 10,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: info,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Wrap(
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: tools,
+                  ),
+                ],
               ),
-            ),
-        ],
+              const SizedBox(height: 8),
+              search,
+            ],
+          );
+        },
       ),
     );
   }
 
-  Widget _counterChip({
+  /// The one refresh control (it used to appear twice: «تحديث البيانات» in the
+  /// top bar and «تحديث» in the toolbar). It reloads the first page freshly,
+  /// exactly as before.
+  Widget _refreshButton() => IconButton.filledTonal(
+    tooltip: 'تحديث',
+    onPressed: state.busy ? null : () => state.load(reset: true, fresh: true),
+    icon: const Icon(Icons.refresh, size: 20),
+  );
+
+  /// A compact counter pill for the header bar: the store-wide total (dashboard
+  /// sections only) and the number of orders matching the current filters. The
+  /// matching value is the loaded set; a trailing "+" marks that more pages
+  /// exist, so it is never shown as an exact total it is not.
+  Widget _statChip({
     required IconData icon,
     required String label,
     required String value,
     bool strong = false,
   }) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
     decoration: BoxDecoration(
       color: strong ? VColors.softBlue : Colors.white,
       borderRadius: BorderRadius.circular(8),
@@ -327,118 +468,28 @@ class _WebOrdersView extends StatelessWidget {
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 16, color: VColors.brand),
-        const SizedBox(width: 7),
+        Icon(icon, size: 15, color: VColors.brand),
+        const SizedBox(width: 6),
         Text(
           label,
           style: const TextStyle(
-            fontSize: 12.5,
+            fontSize: 12,
             fontWeight: FontWeight.w700,
             color: VColors.muted,
           ),
         ),
-        const SizedBox(width: 6),
+        const SizedBox(width: 5),
         Text(
           value,
           style: const TextStyle(
-            fontSize: 14,
+            fontSize: 13.5,
             fontWeight: FontWeight.w900,
             color: VColors.ink,
           ),
         ),
-        const SizedBox(width: 4),
-        const Text(
-          'طلب',
-          style: TextStyle(fontSize: 11.5, color: VColors.muted),
-        ),
       ],
     ),
   );
-
-  // ---------------------------------------------------------------- top bar
-
-  Widget _topBar(BuildContext context) {
-    if (state.widget.sectionMode) return _sectionTopBar(context);
-    final section = _sectionLabel();
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        runSpacing: 8,
-        children: [
-          // Title + the tools for the current section, on one compact line.
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'قائمة الطلبات',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w900,
-                  color: VColors.ink,
-                ),
-              ),
-              const SizedBox(width: 8),
-              _qrButton(),
-              const SizedBox(width: 10),
-              const Text('•', style: TextStyle(color: VColors.muted)),
-              const SizedBox(width: 10),
-              Text(
-                section,
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
-              ),
-              const SizedBox(width: 8),
-              Material(
-                color: VColors.brand,
-                borderRadius: BorderRadius.circular(10),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () => _create(context),
-                  child: const Padding(
-                    padding: EdgeInsets.all(4),
-                    child: Icon(Icons.add, color: Colors.white, size: 20),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          // Store identity + the two global actions, on the same line on desktop.
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.storefront_outlined, color: VColors.brand),
-              const SizedBox(width: 8),
-              Text(
-                state.webStoreName ?? 'Velnix',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w900,
-                  color: VColors.brand,
-                ),
-              ),
-              const SizedBox(width: 12),
-              OutlinedButton.icon(
-                onPressed: state.busy
-                    ? null
-                    : () => state.load(reset: true, fresh: true),
-                icon: const Icon(Icons.refresh, size: 18),
-                label: const Text('تحديث البيانات'),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                onPressed: () => _create(context),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('إضافة طلب'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
 
   String _sectionLabel() {
     if (state.widget.sectionMode) return state.groupLabel;
@@ -462,179 +513,35 @@ class _WebOrdersView extends StatelessWidget {
     icon: const Icon(Icons.qr_code_scanner, size: 20),
   );
 
-  /// One compact header row for the dashboard section: store name + section
-  /// title on one line with the refresh and add actions, so the table keeps the
-  /// vertical space the old status cards wasted.
-  Widget _sectionTopBar(BuildContext context) {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        runSpacing: 8,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.storefront_outlined, color: VColors.brand),
-              const SizedBox(width: 8),
-              Text(
-                state.webStoreName ?? 'Velnix',
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w900,
-                  color: VColors.brand,
-                ),
-              ),
-              const SizedBox(width: 10),
-              const Text('•', style: TextStyle(color: VColors.muted)),
-              const SizedBox(width: 10),
-              Text(
-                _sectionLabel(),
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w900,
-                  color: VColors.ink,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Material(
-                color: VColors.brand,
-                borderRadius: BorderRadius.circular(10),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () => _create(context),
-                  child: const Padding(
-                    padding: EdgeInsets.all(4),
-                    child: Icon(Icons.add, color: Colors.white, size: 20),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _qrButton(),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => _CarrierReconciliationDialog(
-                    rows: state.rows,
-                    companyNames: state.webCompanyNames,
-                  ),
-                ),
-                icon: const Icon(Icons.rule_folder_outlined, size: 18),
-                label: const Text('مطابقة كشوف الشركة'),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: state.busy
-                    ? null
-                    : () => state.load(reset: true, fresh: true),
-                icon: const Icon(Icons.refresh, size: 18),
-                label: const Text('تحديث'),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                onPressed: () => _create(context),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('إضافة طلب'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+  // ---------------------------------------------------------------- filters
 
-  // ---------------------------------------------------------------- toolbar
-
-  Widget _toolbar(BuildContext context) {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Row A — the comprehensive search plus the «مسح الفلاتر» / «تحديث»
-          // actions on one compact line. Search keeps the width it needs without
-          // reserving a tall row of its own, and the actions sit right next to it.
-          LayoutBuilder(
-            builder: (context, box) {
-              final search = _searchBox(context);
-              final actions = Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _filterActionButton(
-                    icon: Icons.filter_alt_off_outlined,
-                    label: 'مسح الفلاتر',
-                    onPressed: state.busy ? null : state.webClearFilters,
-                  ),
-                  const SizedBox(width: 8),
-                  _filterActionButton(
-                    icon: Icons.refresh,
-                    label: 'تحديث',
-                    onPressed: state.busy
-                        ? null
-                        : () => state.load(reset: true, fresh: true),
-                  ),
-                ],
-              );
-              if (box.maxWidth >= 760) {
-                return Row(
-                  children: [
-                    Expanded(child: search),
-                    const SizedBox(width: 8),
-                    actions,
-                  ],
-                );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  search,
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: actions,
-                  ),
-                ],
-              );
-            },
-          ),
-          const SizedBox(height: 8),
-          // Rows B/C — every filter facet at once in a compact, even grid.
-          // There is deliberately NO «المزيد من الفلاتر» button: hiding a
-          // condition behind a toggle was the exact behaviour this page must not
-          // have. The grid reflows the same controls onto two or three short
-          // rows at any desktop width, and the two date ranges stay adjacent as
-          // one two-cell group.
-          LayoutBuilder(
-            builder: (context, box) {
-              const gap = _facetGap;
-              const groupCells = 2; // the two date fields travel together
-              final cells = _facetCount + groupCells;
-              var columns = ((box.maxWidth + gap) / (_minCellW + gap)).floor();
-              if (columns < 1) columns = 1;
-              if (columns > cells) columns = cells;
-              final cellW = (box.maxWidth - (columns - 1) * gap) / columns;
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
-                crossAxisAlignment: WrapCrossAlignment.start,
-                children: [
-                  ..._facetControls(context, cellW),
-                  _dateGroup(cellW),
-                ],
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
+  /// Every filter facet at once in a compact, even grid, with the labels above
+  /// the controls. There is deliberately NO «المزيد من الفلاتر» button: hiding a
+  /// condition behind a toggle was the exact behaviour this page must not have.
+  /// The first row holds the primary facets; the grid reflows the rest onto one
+  /// or two further short rows at any desktop width, and the two date ranges stay
+  /// adjacent as one two-cell group. Nothing is hidden and nothing scrolls away.
+  Widget _filtersBar(BuildContext context) => Container(
+    color: Colors.white,
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+    child: LayoutBuilder(
+      builder: (context, box) {
+        const gap = _facetGap;
+        const groupCells = 2; // the two date fields travel together
+        final cells = _facetCount + groupCells;
+        var columns = ((box.maxWidth + gap) / (_minCellW + gap)).floor();
+        if (columns < 1) columns = 1;
+        if (columns > cells) columns = cells;
+        final cellW = (box.maxWidth - (columns - 1) * gap) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          crossAxisAlignment: WrapCrossAlignment.start,
+          children: [..._facetControls(context, cellW), _dateGroup(cellW)],
+        );
+      },
+    ),
+  );
 
   /// The number of single-cell filter facets the bar renders, used by the grid to
   /// pick a column count before the widgets are built.
@@ -1090,7 +997,7 @@ class _WebOrdersView extends StatelessWidget {
       ),
       child: Container(
         color: VColors.softBlue,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
         child: Wrap(
           spacing: 8,
           runSpacing: 6,
@@ -1558,6 +1465,56 @@ class _WebOrdersView extends StatelessWidget {
           child: Text(
             '$serial',
             style: const TextStyle(color: VColors.muted, fontSize: 12),
+          ),
+        ),
+      );
+    }
+    if (c.key == 'orderNumber') {
+      // The merged reference column. The full `VNX-000031` is always shown on
+      // one line. Only when a legacy order's stored barcode actually differs
+      // from the serial do we add a small second line with that barcode, so the
+      // old value stays visible (and the tooltip still carries whichever value
+      // the cell could not fit).
+      final display = orderDisplayNumber(o);
+      final barcode = orderBarcodeLabel(o);
+      final legacy = barcode != '—' && barcode != display;
+      return _cellFrame(
+        c.width,
+        child: Tooltip(
+          message: legacy ? '$display\n$barcode' : display,
+          waitDuration: const Duration(milliseconds: 500),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    display,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textDirection: TextDirection.ltr,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (legacy)
+                    Text(
+                      barcode,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textDirection: TextDirection.ltr,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        color: VColors.muted,
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
       );
