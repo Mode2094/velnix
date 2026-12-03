@@ -72,6 +72,7 @@ class VDateRangeField extends StatefulWidget {
     this.label = 'الفترة الزمنية',
     this.dense = false,
     this.showFloatingLabel = true,
+    this.compactActions = false,
   });
 
   final DateTime? from;
@@ -91,6 +92,11 @@ class VDateRangeField extends StatefulWidget {
   /// Defaults to `true` so every existing call site is unchanged; the web
   /// filter strip passes `false` because it prints the name above the field.
   final bool showFloatingLabel;
+
+  /// When true, the custom-range action row wraps/shrinks to fit a narrow cell
+  /// instead of overflowing it. Defaults to `false` so every Android/shared call
+  /// site keeps its exact sizing; the web filter bar's compact cells pass `true`.
+  final bool compactActions;
 
   @override
   State<VDateRangeField> createState() => _VDateRangeFieldState();
@@ -238,21 +244,40 @@ class _VDateRangeFieldState extends State<VDateRangeField> {
           ],
         ),
         const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
+        // A narrow web cell makes the two actions wrap to a second line instead
+        // of overflowing; the default full-width layout keeps the single row.
+        if (widget.compactActions)
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.icon(
                 onPressed: (from != null && to != null)
                     ? () => widget.onChanged(from, to)
                     : null,
                 icon: const Icon(Icons.check, size: 18),
                 label: const Text('تأكيد الفترة'),
               ),
-            ),
-            const SizedBox(width: 8),
-            TextButton(onPressed: _clear, child: const Text('مسح')),
-          ],
-        ),
+              TextButton(onPressed: _clear, child: const Text('مسح')),
+            ],
+          )
+        else
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: (from != null && to != null)
+                      ? () => widget.onChanged(from, to)
+                      : null,
+                  icon: const Icon(Icons.check, size: 18),
+                  label: const Text('تأكيد الفترة'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(onPressed: _clear, child: const Text('مسح')),
+            ],
+          ),
       ] else if (from != null && to != null) ...[
         const SizedBox(height: 6),
         Row(
@@ -262,6 +287,8 @@ class _VDateRangeFieldState extends State<VDateRangeField> {
             Expanded(
               child: Text(
                 _summary,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 12.5, color: VColors.muted),
               ),
             ),
@@ -295,6 +322,8 @@ class _VDateRangeFieldState extends State<VDateRangeField> {
       child: IgnorePointer(
         child: Text(
           value == null ? 'اختر التاريخ' : formatDay(value),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             color: value == null ? VColors.muted : VColors.ink,
             fontWeight: FontWeight.w700,

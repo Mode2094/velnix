@@ -31,7 +31,7 @@ class _WebOrdersView extends StatelessWidget {
   static const double _labelH = 18;
   static const double _fieldH = 36;
   static const double _facetGap = 5;
-  static const double _groupPanelW = 300;
+  static const double _rowGap = 4;
 
   /// The shared compact text style for filter fields and their labels.
   static const _labelStyle = TextStyle(fontSize: 12.5);
@@ -519,31 +519,42 @@ class _WebOrdersView extends StatelessWidget {
 
   // ---------------------------------------------------------------- filters
 
-  /// Every filter facet at once on ONE ultra-compact row, each with its short
-  /// caption directly above its field. The row is laid out by flex (no Wrap and
-  /// no horizontal [SingleChildScrollView]): each entry is an [Expanded] with an
-  /// explicit weight, so the bar always fits the viewport and the page never
-  /// scrolls sideways. Nothing is hidden behind a «المزيد» button — the
-  /// logically-related facets live in small pop-up groups ([_FilterGroup]) that
-  /// keep every condition reachable.
+  /// Every filter facet at once, in TWO ultra-compact rows as the reference
+  /// shows: the primary dropdowns fill the first row, and the date ranges plus
+  /// the remaining fields fill a tight second row. Each row is laid out by flex
+  /// (no Wrap and no horizontal [SingleChildScrollView]): every entry is an
+  /// [Expanded] with an explicit weight, so the rows always fit the viewport
+  /// exactly and the page never scrolls sideways. Nothing is hidden behind a
+  /// «المزيد» button and nothing is tucked into a pop-up — every condition the
+  /// server supports is visible at once, each with a small caption above it.
   Widget _filtersBar(BuildContext context) => Container(
     color: Colors.white,
     padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
     child: LayoutBuilder(
-      builder: (context, box) {
-        final facets = _facetControls(context);
-        final children = <Widget>[];
-        for (var i = 0; i < facets.length; i++) {
-          if (i > 0) children.add(const SizedBox(width: _facetGap));
-          children.add(Expanded(flex: facets[i].flex, child: facets[i].child));
-        }
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: children,
-        );
-      },
+      builder: (context, box) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _facetRow(_primaryFacets(context)),
+          const SizedBox(height: _rowGap),
+          _facetRow(_secondaryFacets(context)),
+        ],
+      ),
     ),
   );
+
+  /// Lays one flexible row of facets across the full width. Each entry is an
+  /// [Expanded] with its own weight, so the row always fits and never scrolls.
+  Widget _facetRow(List<_Facet> facets) {
+    final children = <Widget>[];
+    for (var i = 0; i < facets.length; i++) {
+      if (i > 0) children.add(const SizedBox(width: _facetGap));
+      children.add(Expanded(flex: facets[i].flex, child: facets[i].child));
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
+    );
+  }
 
   /// One compact square-ish action button used in the filter bar (clear/refresh).
   Widget _filterActionButton({
@@ -631,6 +642,9 @@ class _WebOrdersView extends StatelessWidget {
       to: to,
       dense: true,
       showFloatingLabel: false,
+      // The web filter cells are narrow, so the custom-range actions shrink to
+      // the cell instead of overflowing it (Android keeps the default).
+      compactActions: true,
       onChanged: onChanged,
     ),
   );
@@ -726,13 +740,12 @@ class _WebOrdersView extends StatelessWidget {
     ),
   );
 
-  /// The single row's facets, in the reference's order: the standalone
-  /// conditions first, then the four pop-up groups that keep the related
-  /// conditions together. Each entry carries its own flex weight, so the row
-  /// shares the width precisely and never overflows or wraps. There is
-  /// deliberately NO «المزيد من الفلاتر» button and no hidden condition — every
-  /// facet the server supports stays reachable.
-  List<_Facet> _facetControls(BuildContext context) {
+  /// The filter bar's FIRST row: the dropdown facets, in the reference's order
+  /// (المجموعة، الحالة الداخلية، حالة الشحنة، شركة التوصيل، المحافظة، المنشئ،
+  /// مصدر الطلب، نوع الطلب، حالة الإرسال، ترتيب الإنشاء). Every entry carries an
+  /// explicit flex weight, so the row shares the width precisely and never
+  /// overflows or wraps — no horizontal scroll and no hidden condition.
+  List<_Facet> _primaryFacets(BuildContext context) {
     // The internal status vocabulary the section's own cards use: every internal
     // status INCLUDING «مرتجع», but never the carrier-driven «تم الإرسال» /
     // «قيد التوصيل» — those live in the independent «حالة الشحنة» facet.
@@ -778,7 +791,7 @@ class _WebOrdersView extends StatelessWidget {
     };
     return [
       _Facet(
-        10,
+        11,
         _dropdown(
           label: 'المجموعة',
           value: state.bucket,
@@ -788,7 +801,7 @@ class _WebOrdersView extends StatelessWidget {
         ),
       ),
       _Facet(
-        8,
+        9,
         _dropdown(
           label: 'الحالة',
           fullLabel: 'الحالة الداخلية',
@@ -798,7 +811,7 @@ class _WebOrdersView extends StatelessWidget {
         ),
       ),
       _Facet(
-        8,
+        9,
         _dropdown(
           label: 'الشحنة',
           fullLabel: 'حالة الشحنة',
@@ -808,7 +821,7 @@ class _WebOrdersView extends StatelessWidget {
         ),
       ),
       _Facet(
-        10,
+        12,
         _dropdown(
           label: 'التوصيل',
           fullLabel: 'شركة التوصيل',
@@ -817,9 +830,17 @@ class _WebOrdersView extends StatelessWidget {
           onChanged: (v) => state.webSetFilter('companyId', v),
         ),
       ),
-      _groupLocation(cityItems),
       _Facet(
-        8,
+        10,
+        _dropdown(
+          label: 'المحافظة',
+          value: state.filters['city']?.toString() ?? 'all',
+          items: cityItems,
+          onChanged: (v) => state.webSetFilter('city', v),
+        ),
+      ),
+      _Facet(
+        10,
         _dropdown(
           label: 'المنشئ',
           value: state.filters['createdBy']?.toString() ?? 'all',
@@ -828,7 +849,7 @@ class _WebOrdersView extends StatelessWidget {
         ),
       ),
       _Facet(
-        8,
+        10,
         _dropdown(
           label: 'المصدر',
           fullLabel: 'مصدر الطلب',
@@ -837,225 +858,105 @@ class _WebOrdersView extends StatelessWidget {
           onChanged: (v) => state.webSetFilter('pageId', v),
         ),
       ),
-      _Facet(8, _typeDropdown()),
-      _Facet(8, _dispatchDropdown()),
+      _Facet(9, _typeDropdown()),
+      _Facet(9, _dispatchDropdown()),
       _Facet(9, _sortDropdown()),
-      _groupDate(context),
-      _groupDetails(context),
-      if (state.widget.policy.viewAmounts) _groupAmount(context),
     ];
   }
 
-  /// «الموقع» pop-up group: المحافظة (dropdown) + المنطقة (text). Keeping both
-  /// in one small panel frees a column of the single row without dropping either
-  /// condition; a brand-tinted chip with a count marks it while it is active.
-  _Facet _groupLocation(Map<String, String> cityItems) {
-    final city = state.filters['city']?.toString() ?? 'all';
-    final area = state.webArea.text.trim();
-    final active = (city == 'all' ? 0 : 1) + (area.isEmpty ? 0 : 1);
-    final summary = city != 'all'
-        ? (cityItems[city] ?? city)
-        : (area.isNotEmpty ? area : 'الكل');
-    return _Facet(
-      8,
-      _fieldCell(
-        'الموقع',
-        fullLabel: 'المحافظة والمنطقة',
-        field: _FilterGroup(
-          summary: summary,
-          active: active,
-          clear: active == 0
-              ? null
-              : () {
-                  // webSetFilter also clears the backing text box, so the chip's
-                  // summary and the field itself both return to «الكل» at once.
-                  state.webSetFilter('city', null);
-                  state.webSetFilter('area', null);
-                },
-          panel: (context) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _dropdown(
-                label: 'المحافظة',
-                value: city,
-                items: cityItems,
-                onChanged: (v) => state.webSetFilter('city', v),
-              ),
-              const SizedBox(height: 10),
-              _textFilter(
-                label: 'المنطقة',
-                filterKey: 'area',
-                controller: state.webArea,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// «التاريخ» pop-up group: the order-created period + the carrier send-date
-  /// period. Both date ranges stay fully usable, stacked in one small panel.
-  _Facet _groupDate(BuildContext context) {
+  /// The filter bar's SECOND row: the two date ranges plus the free-text and
+  /// numeric fields (الفترة الزمنية، تاريخ الإرسال، المنطقة، الهاتف،
+  /// الباركود/رقم الطلب، المنتج، الملاحظات، المبلغ من/إلى). Same flex layout as
+  /// the first row, so this compact line also fits the viewport exactly with no
+  /// horizontal scroll and nothing hidden.
+  List<_Facet> _secondaryFacets(BuildContext context) {
     final period = _periodDays();
     final sent = _sentPeriodDays();
-    final active = (period.from == null ? 0 : 1) + (sent.from == null ? 0 : 1);
-    String day(DateTime? d) => d == null ? '' : '${d.day}/${d.month}';
-    final summary = period.from == null || period.to == null
-        ? 'الكل'
-        : (period.from == period.to
-              ? day(period.from)
-              : '${day(period.from)}–${day(period.to)}');
-    return _Facet(
-      8,
-      _fieldCell(
-        'التاريخ',
-        fullLabel: 'الفترة الزمنية وتاريخ الإرسال',
-        field: _FilterGroup(
-          summary: summary,
-          active: active,
-          clear: active == 0
-              ? null
-              : () {
-                  state.webSetPeriod(null, null);
-                  state.webSetSentPeriod(null, null);
-                },
-          panel: (context) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _dateCell(
-                label: 'الفترة الزمنية',
-                from: period.from,
-                to: period.to,
-                onChanged: state.webSetPeriod,
-              ),
-              const SizedBox(height: 12),
-              _dateCell(
-                label: 'تاريخ الإرسال',
-                from: sent.from,
-                to: sent.to,
-                onChanged: state.webSetSentPeriod,
-              ),
-            ],
-          ),
+    return [
+      _Facet(
+        16,
+        _dateCell(
+          label: 'الفترة الزمنية',
+          from: period.from,
+          to: period.to,
+          onChanged: state.webSetPeriod,
         ),
       ),
-    );
-  }
-
-  /// «تفاصيل» pop-up group: the four free-text advanced facets (phone, order
-  /// number/barcode, product, notes). The global search stays on its own row
-  /// above — it is deliberately NOT part of this group.
-  _Facet _groupDetails(BuildContext context) {
-    final active = [
-      state.webPhone.text,
-      state.webBarcode.text,
-      state.webProduct.text,
-      state.webNote.text,
-    ].where((t) => t.trim().isNotEmpty).length;
-    return _Facet(
-      8,
-      _fieldCell(
-        'تفاصيل',
-        fullLabel: 'الهاتف ورقم الطلب والمنتج والملاحظات',
-        field: _FilterGroup(
-          summary: active == 0 ? 'الكل' : '$active مفعّل',
-          active: active,
-          clear: active == 0
-              ? null
-              : () {
-                  // Clear each condition through the same setter the text box
-                  // uses, so the box, the filter and the chip all reset together.
-                  state.webSetFilter('phone', null);
-                  state.webSetFilter('barcode', null);
-                  state.webSetFilter('product', null);
-                  state.webSetFilter('note', null);
-                },
-          panel: (context) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _textFilter(
-                label: 'الهاتف (أرقام)',
-                filterKey: 'phone',
-                controller: state.webPhone,
-                numbers: true,
-              ),
-              const SizedBox(height: 10),
-              _textFilter(
-                label: 'الباركود / رقم الطلب',
-                filterKey: 'barcode',
-                controller: state.webBarcode,
-                ltr: true,
-              ),
-              const SizedBox(height: 10),
-              _textFilter(
-                label: 'المنتج / المحتويات',
-                filterKey: 'product',
-                controller: state.webProduct,
-              ),
-              const SizedBox(height: 10),
-              _textFilter(
-                label: 'الملاحظات',
-                filterKey: 'note',
-                controller: state.webNote,
-              ),
-            ],
-          ),
+      _Facet(
+        16,
+        _dateCell(
+          label: 'تاريخ الإرسال',
+          from: sent.from,
+          to: sent.to,
+          onChanged: state.webSetSentPeriod,
         ),
       ),
-    );
-  }
-
-  /// «المبلغ» pop-up group: the numeric amount range (من/إلى). Rendered only
-  /// when the signed-in policy may view amounts.
-  _Facet _groupAmount(BuildContext context) {
-    final min = state.webAmountMin.text.trim();
-    final max = state.webAmountMax.text.trim();
-    final active = (min.isEmpty ? 0 : 1) + (max.isEmpty ? 0 : 1);
-    return _Facet(
-      8,
-      _fieldCell(
-        'المبلغ',
-        fullLabel: 'المبلغ من وإلى',
-        field: _FilterGroup(
-          summary: active == 0
-              ? 'الكل'
-              : [if (min.isNotEmpty) min, if (max.isNotEmpty) max].join('–'),
-          active: active,
-          clear: active == 0
-              ? null
-              : () {
-                  state.webSetFilter('amountMin', null);
-                  state.webSetFilter('amountMax', null);
-                },
-          panel: (context) => Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _textFilter(
-                  label: 'المبلغ من',
-                  filterKey: 'amountMin',
-                  controller: state.webAmountMin,
-                  numbers: true,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _textFilter(
-                  label: 'المبلغ إلى',
-                  filterKey: 'amountMax',
-                  controller: state.webAmountMax,
-                  numbers: true,
-                ),
-              ),
-            ],
-          ),
+      _Facet(
+        10,
+        _textFilter(
+          label: 'المنطقة',
+          filterKey: 'area',
+          controller: state.webArea,
         ),
       ),
-    );
+      _Facet(
+        10,
+        _textFilter(
+          label: 'الهاتف',
+          fullLabel: 'الهاتف (أرقام)',
+          filterKey: 'phone',
+          controller: state.webPhone,
+          numbers: true,
+        ),
+      ),
+      _Facet(
+        11,
+        _textFilter(
+          label: 'الباركود',
+          fullLabel: 'الباركود / رقم الطلب',
+          filterKey: 'barcode',
+          controller: state.webBarcode,
+          ltr: true,
+        ),
+      ),
+      _Facet(
+        10,
+        _textFilter(
+          label: 'المنتج',
+          fullLabel: 'المنتج / المحتويات',
+          filterKey: 'product',
+          controller: state.webProduct,
+        ),
+      ),
+      _Facet(
+        10,
+        _textFilter(
+          label: 'الملاحظات',
+          filterKey: 'note',
+          controller: state.webNote,
+        ),
+      ),
+      if (state.widget.policy.viewAmounts)
+        _Facet(
+          10,
+          _textFilter(
+            label: 'المبلغ من',
+            filterKey: 'amountMin',
+            controller: state.webAmountMin,
+            numbers: true,
+          ),
+        ),
+      if (state.widget.policy.viewAmounts)
+        _Facet(
+          10,
+          _textFilter(
+            label: 'المبلغ إلى',
+            filterKey: 'amountMax',
+            controller: state.webAmountMax,
+            numbers: true,
+          ),
+        ),
+    ];
   }
 
   /// The operational dispatch-state dropdown, using the same group vocabulary
@@ -1845,176 +1746,14 @@ class _WebOrdersView extends StatelessWidget {
   );
 }
 
-/// One entry of the single-row filter bar: the widget plus the relative share of
-/// the row it should occupy. Because every entry is laid out as an [Expanded]
-/// with an explicit flex, the bar always fits the viewport exactly and never
+/// One entry of the two-row filter bar: the widget plus the relative share of
+/// its row it should occupy. Because every entry is laid out as an [Expanded]
+/// with an explicit flex, each row always fits the viewport exactly and never
 /// needs a horizontal scroll.
 class _Facet {
   const _Facet(this.flex, this.child);
   final int flex;
   final Widget child;
-}
-
-/// One pop-up group of the single-row filter bar. The row shows a compact
-/// summary chip; tapping it opens a small anchored panel holding the group's
-/// fields, so several related conditions share ONE column of the row without
-/// ever hiding or disabling any of them. A brand-tinted chip with a count makes
-/// an active group obvious at a glance, and the panel offers a one-tap «مسح».
-class _FilterGroup extends StatefulWidget {
-  const _FilterGroup({
-    required this.summary,
-    required this.active,
-    required this.panel,
-    this.clear,
-  });
-  final String summary;
-  final int active;
-  final VoidCallback? clear;
-  final WidgetBuilder panel;
-
-  @override
-  State<_FilterGroup> createState() => _FilterGroupState();
-}
-
-class _FilterGroupState extends State<_FilterGroup> {
-  bool _open = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final active = widget.active > 0;
-    return MenuAnchor(
-      onOpen: () => setState(() => _open = true),
-      onClose: () => setState(() => _open = false),
-      style: MenuStyle(
-        padding: const WidgetStatePropertyAll(EdgeInsets.zero),
-        backgroundColor: const WidgetStatePropertyAll(Colors.white),
-        elevation: const WidgetStatePropertyAll(8),
-        maximumSize: const WidgetStatePropertyAll(Size(360, 560)),
-        shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: const BorderSide(color: _WebOrdersView._cellLine),
-          ),
-        ),
-      ),
-      menuChildren: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: SizedBox(
-            width: _WebOrdersView._groupPanelW,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.tune, size: 16, color: VColors.brand),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        widget.summary.isEmpty ? 'فلتر' : widget.summary,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: 'Cairo',
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: VColors.ink,
-                        ),
-                      ),
-                    ),
-                    if (widget.clear != null)
-                      TextButton(
-                        onPressed: widget.clear,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          minimumSize: const Size(0, 30),
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          textStyle: const TextStyle(
-                            fontFamily: 'Cairo',
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        child: const Text('مسح'),
-                      ),
-                  ],
-                ),
-                const Divider(height: 14, thickness: .7),
-                widget.panel(context),
-              ],
-            ),
-          ),
-        ),
-      ],
-      builder: (context, controller, child) => SizedBox(
-        height: _WebOrdersView._fieldH,
-        child: InkWell(
-          onTap: () => _open ? controller.close() : controller.open(),
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            padding: const EdgeInsetsDirectional.fromSTEB(8, 0, 6, 0),
-            decoration: BoxDecoration(
-              color: active ? VColors.softBlue : Colors.white,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: active ? VColors.brand : const Color(0xFFCFD8E6),
-                width: active ? 1.2 : 1,
-              ),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Tooltip(
-                    message: widget.summary,
-                    waitDuration: const Duration(milliseconds: 500),
-                    excludeFromSemantics: true,
-                    child: Text(
-                      widget.summary,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: 'Cairo',
-                        fontSize: 12.5,
-                        fontWeight: active ? FontWeight.w900 : FontWeight.w700,
-                        color: VColors.ink,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                if (active)
-                  Container(
-                    margin: const EdgeInsetsDirectional.only(end: 2),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 1,
-                    ),
-                    decoration: BoxDecoration(
-                      color: VColors.brand,
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: Text(
-                      '${widget.active}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                Icon(
-                  _open ? Icons.expand_less : Icons.expand_more,
-                  size: 16,
-                  color: VColors.muted,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// One column of the web grid: stable sort key, Arabic label, fixed width and
