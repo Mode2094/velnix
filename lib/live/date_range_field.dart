@@ -71,6 +71,7 @@ class VDateRangeField extends StatefulWidget {
     required this.onChanged,
     this.label = 'الفترة الزمنية',
     this.dense = false,
+    this.showFloatingLabel = true,
   });
 
   final DateTime? from;
@@ -85,6 +86,11 @@ class VDateRangeField extends StatefulWidget {
   /// used by the web filter bar. Defaults to `false` so the Android/other call
   /// sites keep their existing sizing untouched.
   final bool dense;
+
+  /// Whether the widget draws its own floating label inside the field.
+  /// Defaults to `true` so every existing call site is unchanged; the web
+  /// filter strip passes `false` because it prints the name above the field.
+  final bool showFloatingLabel;
 
   @override
   State<VDateRangeField> createState() => _VDateRangeFieldState();
@@ -186,7 +192,7 @@ class _VDateRangeFieldState extends State<VDateRangeField> {
         // silently un-densifies every Android/shared `OrderFilters` field.
         initialValue: preset,
         decoration: InputDecoration(
-          labelText: widget.label,
+          labelText: widget.showFloatingLabel ? widget.label : null,
           labelStyle: widget.dense ? const TextStyle(fontSize: 12.5) : null,
           contentPadding: widget.dense
               ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)

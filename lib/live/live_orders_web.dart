@@ -22,17 +22,31 @@ class _WebOrdersView extends StatelessWidget {
   static const _rowHeight = 44.0;
   static const _headerHeight = 42.0;
 
-  // Compact, ERP-style filter metrics. The bar renders as a dense, even grid:
-  // the layout picks the largest column count whose cells stay at or above
-  // [_minCellW], then stretches the cells to fill the row, so the whole filter
-  // area stays within two or three short rows at any desktop width and the data
-  // grid keeps the vertical space instead.
-  static const double _minCellW = 118;
+  // The web filter bar is a single, non-wrapping horizontal row: every facet is
+  // a fixed-width cell with its label directly above the field. When the facets
+  // are wider than the viewport the strip scrolls sideways ON ITS OWN (its own
+  // scrollbar + chevrons) — the page never scrolls horizontally.
+  static const double _filterCellW = 150;
+  // Selects carry a value AND the trailing arrow, so their cells are a little
+  // wider than the text facets: this is what keeps «جميع طلبات المتجر» and the
+  // longer carrier names fully visible instead of clipped.
+  static const double _filterSelectW = 176;
+  static const double _filterDateW = 182;
+  static const double _labelH = 18;
   static const double _fieldH = 36;
-  static const double _facetGap = 5;
+  static const double _facetGap = 7;
 
   /// The shared compact text style for filter fields and their labels.
   static const _labelStyle = TextStyle(fontSize: 12.5);
+
+  /// The static label above each filter field: dark (Velnix ink only, never a
+  /// decorative colour), bold and uniform across every facet.
+  static const _aboveLabelStyle = TextStyle(
+    fontFamily: 'Cairo',
+    fontSize: 12.5,
+    fontWeight: FontWeight.w800,
+    color: VColors.ink,
+  );
 
   /// Fixed pixel widths, listed in the reference's right-to-left order. A Row in
   /// the app's RTL directionality lays the first entry at the far right.
@@ -42,10 +56,16 @@ class _WebOrdersView extends StatelessWidget {
     // One merged reference column: the sequential number and the printed
     // barcode are the SAME value for every order created since the sequence
     // counter, so the old second «الباركود (المطبوع)» column was pure
-    // duplication. Its width is spent here (full `VNX-000031` never clips) and
-    // on the columns below. Legacy orders whose barcode differs from the serial
-    // still show that barcode as a small second line (see `_bodyCell`).
-    _WebCol(key: 'orderNumber', label: 'رقم الطلب', width: 132, ltr: true),
+    // duplication. The header says «رقم الطلب (الباركود)» to make that explicit,
+    // and the column is wide enough that neither the header nor the full
+    // `VNX-000031` ever clips. Legacy orders whose barcode differs from the
+    // serial still show that barcode as a small second line (see `_bodyCell`).
+    _WebCol(
+      key: 'orderNumber',
+      label: 'رقم الطلب (الباركود)',
+      width: 172,
+      ltr: true,
+    ),
     _WebCol(key: 'source', label: 'المصدر', width: 74),
     _WebCol(key: 'customer', label: 'العميل / الاسم', width: 140),
     _WebCol(key: 'phone', label: 'رقم الهاتف', width: 104, ltr: true),
@@ -262,9 +282,11 @@ class _WebOrdersView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 1) one header bar: title • store • counters • global search • tools
+        // 1) one header bar: title • store • counters • tools
         _headerBar(context),
-        // 2) every filter facet, labels above the controls
+        // 2) the global search on its own row, directly above the filters
+        _searchRow(context),
+        // 3) every filter facet on ONE non-wrapping, horizontally scrollable row
         _filtersBar(context),
         if (state._deletion != null) state._deletionBanner(),
         // 3) one pinned bulk-operations row (print / status / send / log)
@@ -277,15 +299,12 @@ class _WebOrdersView extends StatelessWidget {
 
   // ------------------------------------------------------------- header bar
 
-  /// The single top bar. It merges what used to be two stacked header rows
-  /// (title row + store row) plus a separate counters strip, and drops the
-  /// duplicated «تحديث» / «إضافة» actions that each appeared twice. Right (RTL):
-  /// the section title, the store identity and the counters. Middle: the global
-  /// search, which fills what used to be a dead gap between the two groups and
-  /// saves a whole row above the table. Left: the essential tools — scan,
-  /// refresh, add, and (for a dashboard section) the carrier statement
-  /// reconciliation. Every control keeps its function; only the repeats are gone,
-  /// so the grid starts higher without hiding anything.
+  /// The single top bar: the section title, the store identity and the counters
+  /// on the right (RTL), the essential tools on the left — scan, refresh, add,
+  /// and (for a dashboard section) the carrier statement reconciliation. It
+  /// merges what used to be two stacked header rows plus a counters strip and
+  /// drops the duplicated «تحديث» / «إضافة». The global search lives on its own
+  /// row underneath (see [_searchRow]).
   Widget _headerBar(BuildContext context) {
     final total = state.widget.sectionTotal;
     final matching = '${state.rows.length}${state.more ? '+' : ''}';
@@ -340,12 +359,6 @@ class _WebOrdersView extends StatelessWidget {
         ),
     ];
     final tools = <Widget>[
-      _filterActionButton(
-        icon: Icons.filter_alt_off_outlined,
-        label: 'مسح الفلاتر',
-        onPressed: state.busy ? null : state.webClearFilters,
-      ),
-      const SizedBox(width: 8),
       _qrButton(),
       const SizedBox(width: 8),
       _refreshButton(),
@@ -373,65 +386,24 @@ class _WebOrdersView extends StatelessWidget {
     return Container(
       color: Colors.white,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final search = ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 220, maxWidth: 380),
-            child: _searchBox(context),
-          );
-          // Wide desktop: one true top bar with the search spanning the middle.
-          // A Wrap (never a fixed Row) keeps the strip overflow-safe: when a
-          // dashboard section adds the reconciliation button the tools simply
-          // drop to a second short line instead of clipping. Narrower: the
-          // search moves to its own line so nothing overlaps.
-          if (box.maxWidth >= 1080) {
-            return Wrap(
-              alignment: WrapAlignment.start,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 14,
-              runSpacing: 8,
-              children: [
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: info,
-                ),
-                search,
-                Wrap(
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: tools,
-                ),
-              ],
-            );
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: 10,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: info,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Wrap(
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: tools,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              search,
-            ],
-          );
-        },
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: info,
+          ),
+          Wrap(
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: tools,
+          ),
+        ],
       ),
     );
   }
@@ -443,6 +415,41 @@ class _WebOrdersView extends StatelessWidget {
     tooltip: 'تحديث',
     onPressed: state.busy ? null : () => state.load(reset: true, fresh: true),
     icon: const Icon(Icons.refresh, size: 20),
+  );
+
+  /// The global search on its own row, directly above the filter strip, with
+  /// «مسح الفلاتر» beside it. It is the only element on this line, so the
+  /// search can use the full width the reference gives it.
+  Widget _searchRow(BuildContext context) => Container(
+    color: Colors.white,
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+    child: LayoutBuilder(
+      builder: (context, box) {
+        final search = _searchBox(context);
+        final clear = _filterActionButton(
+          icon: Icons.filter_alt_off_outlined,
+          label: 'مسح الفلاتر',
+          onPressed: state.busy ? null : state.webClearFilters,
+        );
+        if (box.maxWidth >= 620) {
+          return Row(
+            children: [
+              Expanded(child: search),
+              const SizedBox(width: 8),
+              clear,
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            search,
+            const SizedBox(height: 8),
+            Align(alignment: AlignmentDirectional.centerStart, child: clear),
+          ],
+        );
+      },
+    ),
   );
 
   /// A compact counter pill for the header bar: the store-wide total (dashboard
@@ -515,37 +522,17 @@ class _WebOrdersView extends StatelessWidget {
 
   // ---------------------------------------------------------------- filters
 
-  /// Every filter facet at once in a compact, even grid, with the labels above
-  /// the controls. There is deliberately NO «المزيد من الفلاتر» button: hiding a
-  /// condition behind a toggle was the exact behaviour this page must not have.
-  /// The first row holds the primary facets; the grid reflows the rest onto one
-  /// or two further short rows at any desktop width, and the two date ranges stay
-  /// adjacent as one two-cell group. Nothing is hidden and nothing scrolls away.
+  /// Every filter facet at once on ONE horizontal row, each with its label
+  /// directly above its field. There is deliberately NO «المزيد من الفلاتر»
+  /// button: hiding a condition behind a toggle was the exact behaviour this page
+  /// must not have. The row never wraps — if the facets are wider than the
+  /// viewport the [_FilterStrip] scrolls sideways on its own, with a visible
+  /// scrollbar and chevrons, so the page itself never scrolls horizontally.
   Widget _filtersBar(BuildContext context) => Container(
     color: Colors.white,
-    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-    child: LayoutBuilder(
-      builder: (context, box) {
-        const gap = _facetGap;
-        const groupCells = 2; // the two date fields travel together
-        final cells = _facetCount + groupCells;
-        var columns = ((box.maxWidth + gap) / (_minCellW + gap)).floor();
-        if (columns < 1) columns = 1;
-        if (columns > cells) columns = cells;
-        final cellW = (box.maxWidth - (columns - 1) * gap) / columns;
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          crossAxisAlignment: WrapCrossAlignment.start,
-          children: [..._facetControls(context, cellW), _dateGroup(cellW)],
-        );
-      },
-    ),
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+    child: _FilterStrip(gap: _facetGap, children: _facetControls(context)),
   );
-
-  /// The number of single-cell filter facets the bar renders, used by the grid to
-  /// pick a column count before the widgets are built.
-  int get _facetCount => 15 + (state.widget.policy.viewAmounts ? 2 : 0);
 
   /// One compact square-ish action button used in the filter bar (clear/refresh).
   Widget _filterActionButton({
@@ -569,32 +556,66 @@ class _WebOrdersView extends StatelessWidget {
     ),
   );
 
-  /// The two date ranges side by side as one compact, adjacent two-cell group:
-  /// «الفترة الزمنية» (order date) and «تاريخ الإرسال» (carrier send date).
-  /// Tapping a field opens the calendar, exactly as on Android.
-  Widget _dateGroup(double cellW) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      SizedBox(
-        width: cellW,
-        child: _dateRangeField(
-          label: 'الفترة الزمنية',
-          from: _periodDays().from,
-          to: _periodDays().to,
-          onChanged: state.webSetPeriod,
+  /// One filter cell: a fixed-width column with the label directly above the
+  /// field, so every facet in the strip shares the same label height and the row
+  /// lines up cleanly.
+  Widget _fieldCell(
+    String label, {
+    required double width,
+    required Widget field,
+  }) => SizedBox(
+    width: width,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          height: _labelH,
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            // The name is carried to assistive tech by the field below, not by
+            // this visible caption, so it is announced exactly once.
+            child: ExcludeSemantics(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _aboveLabelStyle,
+              ),
+            ),
+          ),
         ),
+        const SizedBox(height: 2),
+        // The visible caption *is* the field's accessible name (the decoration
+        // no longer carries a floating label), so screen readers still hear it.
+        Semantics(label: label, container: true, child: field),
+      ],
+    ),
+  );
+
+  /// One date-range cell (order period / carrier send period). The caption above
+  /// the field carries the name, so the widget's own floating label is
+  /// suppressed (the placeholder still names the empty state). Tapping opens the
+  /// same calendar as Android.
+  Widget _dateCell({
+    required String label,
+    required DateTime? from,
+    required DateTime? to,
+    required void Function(DateTime? from, DateTime? to) onChanged,
+  }) => _fieldCell(
+    label,
+    width: _filterDateW,
+    field: VDateRangeField(
+      key: ValueKey(
+        '$label-${from?.toIso8601String() ?? ''}-${to?.toIso8601String() ?? ''}',
       ),
-      const SizedBox(width: _facetGap),
-      SizedBox(
-        width: cellW,
-        child: _dateRangeField(
-          label: 'تاريخ الإرسال',
-          from: _sentPeriodDays().from,
-          to: _sentPeriodDays().to,
-          onChanged: state.webSetSentPeriod,
-        ),
-      ),
-    ],
+      label: label,
+      from: from,
+      to: to,
+      dense: true,
+      showFloatingLabel: false,
+      onChanged: onChanged,
+    ),
   );
 
   Widget _searchBox(BuildContext context) => SizedBox(
@@ -634,35 +655,44 @@ class _WebOrdersView extends StatelessWidget {
   );
 
   Widget _dropdown({
-    required double width,
     required String label,
     required String value,
     required Map<String, String> items,
     required ValueChanged<String?> onChanged,
-  }) => SizedBox(
+    double width = _filterSelectW,
+  }) => _fieldCell(
+    label,
     width: width,
-    height: _fieldH,
-    child: DropdownButtonFormField<String>(
-      key: ValueKey('$label-$value-${items.length}'),
-      isExpanded: true,
-      isDense: true,
-      initialValue: items.containsKey(value) ? value : 'all',
-      decoration: _fieldDecoration(label),
-      style: _fieldStyle,
-      items: [
-        for (final e in items.entries)
-          DropdownMenuItem(value: e.key, child: Text(e.value)),
-      ],
-      onChanged: onChanged,
+    field: SizedBox(
+      height: _fieldH,
+      child: DropdownButtonFormField<String>(
+        key: ValueKey('$label-$value-${items.length}'),
+        isExpanded: true,
+        isDense: true,
+        initialValue: items.containsKey(value) ? value : 'all',
+        decoration: _fieldDecoration(),
+        style: _fieldStyle,
+        items: [
+          for (final e in items.entries)
+            DropdownMenuItem(value: e.key, child: _option(e.value)),
+        ],
+        onChanged: onChanged,
+      ),
     ),
   );
+
+  /// One dropdown option / selected value: a single, non-wrapping line that
+  /// ellipsises rather than clipping when a dynamic value (a store or carrier
+  /// name) is longer than the cell.
+  Widget _option(String text) =>
+      Text(text, maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis);
 
   /// The full filter bar of the internal-orders list, rendered in one place —
   /// there is deliberately NO «المزيد من الفلاتر» button: hiding a condition
   /// behind a toggle was the exact behaviour this page must not have. Every
   /// facet the server supports is visible at once, so nothing is ever hidden.
   /// The Wrap reflows them into a compact, aligned grid at any desktop width.
-  List<Widget> _facetControls(BuildContext context, double width) {
+  List<Widget> _facetControls(BuildContext context) {
     // The internal status vocabulary the section's own cards use: every internal
     // status INCLUDING «مرتجع», but never the carrier-driven «تم الإرسال» /
     // «قيد التوصيل» — those live in the independent «حالة الشحنة» facet.
@@ -701,107 +731,108 @@ class _WebOrdersView extends StatelessWidget {
       for (final e in state.webPages.entries)
         if (e.value.isNotEmpty) e.key: e.value,
     };
+    // The primary facets come first, in the reference's order; the remaining
+    // ones follow in the SAME single scrolling row. Nothing is hidden behind a
+    // «المزيد من الفلاتر» button and nothing wraps to a second line.
     return [
       _dropdown(
-        width: width,
         label: 'المجموعة',
         value: state.bucket,
         items: groupItems,
         onChanged: state.webSetBucket,
       ),
       _dropdown(
-        width: width,
         label: 'الحالة الداخلية',
         value: state.status ?? 'all',
         items: statusItems,
         onChanged: state.webSetStatus,
       ),
       _dropdown(
-        width: width,
         label: 'حالة الشحنة',
         value: state.shippingStatus ?? 'all',
         items: shippingItems,
         onChanged: state.webSetShippingStatus,
       ),
       _dropdown(
-        width: width,
         label: 'شركة التوصيل',
         value: state.filters['companyId']?.toString() ?? 'all',
         items: companyItems,
         onChanged: (v) => state.webSetFilter('companyId', v),
       ),
       _dropdown(
-        width: width,
         label: 'المحافظة',
         value: state.filters['city']?.toString() ?? 'all',
         items: cityItems,
         onChanged: (v) => state.webSetFilter('city', v),
       ),
-      _textFilter(
-        width: width,
-        label: 'المنطقة',
-        filterKey: 'area',
-        controller: state.webArea,
-      ),
       _dropdown(
-        width: width,
-        label: 'مصدر الطلب',
-        value: state.filters['pageId']?.toString() ?? 'all',
-        items: sourceItems,
-        onChanged: (v) => state.webSetFilter('pageId', v),
-      ),
-      _dropdown(
-        width: width,
         label: 'المنشئ',
         value: state.filters['createdBy']?.toString() ?? 'all',
         items: creatorItems,
         onChanged: (v) => state.webSetFilter('createdBy', v),
       ),
-      _typeDropdown(width),
-      _dispatchDropdown(width),
+      _dropdown(
+        label: 'مصدر الطلب',
+        value: state.filters['pageId']?.toString() ?? 'all',
+        items: sourceItems,
+        onChanged: (v) => state.webSetFilter('pageId', v),
+      ),
+      _typeDropdown(),
+      _dispatchDropdown(),
+      _sortDropdown(),
+      _dateCell(
+        label: 'الفترة الزمنية',
+        from: _periodDays().from,
+        to: _periodDays().to,
+        onChanged: state.webSetPeriod,
+      ),
+      _dateCell(
+        label: 'تاريخ الإرسال',
+        from: _sentPeriodDays().from,
+        to: _sentPeriodDays().to,
+        onChanged: state.webSetSentPeriod,
+      ),
       _textFilter(
-        width: width,
+        label: 'المنطقة',
+        filterKey: 'area',
+        controller: state.webArea,
+      ),
+      _textFilter(
         label: 'الهاتف (أرقام)',
         filterKey: 'phone',
         controller: state.webPhone,
         numbers: true,
       ),
       _textFilter(
-        width: width,
         label: 'الباركود / رقم الطلب',
         filterKey: 'barcode',
         controller: state.webBarcode,
         ltr: true,
       ),
       _textFilter(
-        width: width,
         label: 'المنتج / المحتويات',
         filterKey: 'product',
         controller: state.webProduct,
       ),
       _textFilter(
-        width: width,
         label: 'الملاحظات',
         filterKey: 'note',
         controller: state.webNote,
       ),
       if (state.widget.policy.viewAmounts) ...[
         _textFilter(
-          width: width,
           label: 'المبلغ من',
           filterKey: 'amountMin',
           controller: state.webAmountMin,
           numbers: true,
         ),
         _textFilter(
-          width: width,
           label: 'المبلغ إلى',
           filterKey: 'amountMax',
           controller: state.webAmountMax,
           numbers: true,
         ),
       ],
-      _sortDropdown(width),
     ];
   }
 
@@ -815,78 +846,87 @@ class _WebOrdersView extends StatelessWidget {
     'review': 'يحتاج مراجعة',
   };
 
-  Widget _dispatchDropdown(double width) => SizedBox(
-    width: width,
-    height: _fieldH,
-    child: DropdownButtonFormField<String>(
-      key: ValueKey('dispatch-${state.filters['dispatch'] ?? 'all'}'),
-      isExpanded: true,
-      isDense: true,
-      initialValue:
-          _dispatchItems.containsKey(state.filters['dispatch']?.toString())
-          ? state.filters['dispatch'].toString()
-          : 'all',
-      decoration: _fieldDecoration('حالة الإرسال'),
-      style: _fieldStyle,
-      items: [
-        for (final e in _dispatchItems.entries)
-          DropdownMenuItem(value: e.key, child: Text(e.value)),
-      ],
-      onChanged: state.webSetDispatch,
+  Widget _dispatchDropdown() => _fieldCell(
+    'حالة الإرسال',
+    width: _filterSelectW,
+    field: SizedBox(
+      height: _fieldH,
+      child: DropdownButtonFormField<String>(
+        key: ValueKey('dispatch-${state.filters['dispatch'] ?? 'all'}'),
+        isExpanded: true,
+        isDense: true,
+        initialValue:
+            _dispatchItems.containsKey(state.filters['dispatch']?.toString())
+            ? state.filters['dispatch'].toString()
+            : 'all',
+        decoration: _fieldDecoration(),
+        style: _fieldStyle,
+        items: [
+          for (final e in _dispatchItems.entries)
+            DropdownMenuItem(value: e.key, child: _option(e.value)),
+        ],
+        onChanged: state.webSetDispatch,
+      ),
     ),
   );
 
-  Widget _typeDropdown(double width) => SizedBox(
-    width: width,
-    height: _fieldH,
-    child: DropdownButtonFormField<String>(
-      key: ValueKey('type-${state.filters['orderType'] ?? 'all'}'),
-      isExpanded: true,
-      isDense: true,
-      initialValue: state.filters['orderType']?.toString() ?? 'all',
-      decoration: _fieldDecoration('نوع الطلب'),
-      style: _fieldStyle,
-      items: [
-        const DropdownMenuItem(value: 'all', child: Text('الكل')),
-        for (final t in OrderType.values)
-          DropdownMenuItem(value: t.wire, child: Text(t.label)),
-      ],
-      onChanged: (v) => state.webSetFilter('orderType', v),
+  Widget _typeDropdown() => _fieldCell(
+    'نوع الطلب',
+    width: _filterSelectW,
+    field: SizedBox(
+      height: _fieldH,
+      child: DropdownButtonFormField<String>(
+        key: ValueKey('type-${state.filters['orderType'] ?? 'all'}'),
+        isExpanded: true,
+        isDense: true,
+        initialValue: state.filters['orderType']?.toString() ?? 'all',
+        decoration: _fieldDecoration(),
+        style: _fieldStyle,
+        items: [
+          DropdownMenuItem(value: 'all', child: _option('الكل')),
+          for (final t in OrderType.values)
+            DropdownMenuItem(value: t.wire, child: _option(t.label)),
+        ],
+        onChanged: (v) => state.webSetFilter('orderType', v),
+      ),
     ),
   );
 
-  Widget _sortDropdown(double width) {
+  Widget _sortDropdown() {
     // The server pins the sort while a global search is active, so the control
     // is disabled (match that contract) instead of silently doing nothing.
     final searching = state.appliedQuery.trim().length >= 2;
-    return SizedBox(
-      width: width,
-      height: _fieldH,
-      child: DropdownButtonFormField<String>(
-        key: ValueKey('sort-${state.sort}'),
-        isExpanded: true,
-        isDense: true,
-        initialValue: state.sort,
-        decoration: _fieldDecoration('ترتيب الإنشاء'),
-        style: _fieldStyle,
-        items: const [
-          DropdownMenuItem(value: 'desc', child: Text('الأحدث أولاً')),
-          DropdownMenuItem(value: 'asc', child: Text('الأقدم أولاً')),
-        ],
-        onChanged: searching
-            ? null
-            : (v) {
-                state.webSetState(() => state.sort = v ?? 'desc');
-                state.load(reset: true);
-              },
+    return _fieldCell(
+      'ترتيب الإنشاء',
+      width: _filterSelectW,
+      field: SizedBox(
+        height: _fieldH,
+        child: DropdownButtonFormField<String>(
+          key: ValueKey('sort-${state.sort}'),
+          isExpanded: true,
+          isDense: true,
+          initialValue: state.sort,
+          decoration: _fieldDecoration(),
+          style: _fieldStyle,
+          items: const [
+            DropdownMenuItem(value: 'desc', child: Text('الأحدث أولاً')),
+            DropdownMenuItem(value: 'asc', child: Text('الأقدم أولاً')),
+          ],
+          onChanged: searching
+              ? null
+              : (v) {
+                  state.webSetState(() => state.sort = v ?? 'desc');
+                  state.load(reset: true);
+                },
+        ),
       ),
     );
   }
 
-  InputDecoration _fieldDecoration(String label) => InputDecoration(
+  /// The shared field chrome for the strip: dense, rounded, no floating label —
+  /// the facet name sits above the field (see [_fieldCell]).
+  InputDecoration _fieldDecoration() => InputDecoration(
     isDense: true,
-    labelText: label,
-    labelStyle: _labelStyle,
     contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
     border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
   );
@@ -902,52 +942,30 @@ class _WebOrdersView extends StatelessWidget {
   /// amount boxes as a numeric range; both commit on Enter or when the box loses
   /// focus, so typing does not fire a query on every keystroke.
   Widget _textFilter({
-    required double width,
     required String label,
     required String filterKey,
     required TextEditingController controller,
     bool ltr = false,
     bool numbers = false,
-  }) => SizedBox(
+    double width = _filterCellW,
+  }) => _fieldCell(
+    label,
     width: width,
-    height: _fieldH,
-    child: TextField(
-      controller: controller,
-      textInputAction: TextInputAction.search,
-      keyboardType: numbers
-          ? const TextInputType.numberWithOptions(decimal: true)
-          : null,
-      textDirection: ltr ? TextDirection.ltr : null,
-      onSubmitted: (v) => state.webSetText(filterKey, v),
-      onTapOutside: (_) => state.webSetText(filterKey, controller.text),
-      decoration: InputDecoration(
-        isDense: true,
-        labelText: label,
-        labelStyle: _labelStyle,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+    field: SizedBox(
+      height: _fieldH,
+      child: TextField(
+        controller: controller,
+        textInputAction: TextInputAction.search,
+        keyboardType: numbers
+            ? const TextInputType.numberWithOptions(decimal: true)
+            : null,
+        textDirection: ltr ? TextDirection.ltr : null,
+        onSubmitted: (v) => state.webSetText(filterKey, v),
+        onTapOutside: (_) => state.webSetText(filterKey, controller.text),
+        decoration: _fieldDecoration(),
+        style: _fieldStyle,
       ),
-      style: _fieldStyle,
     ),
-  );
-
-  /// One inline date-range picker. A [ValueKey] on the applied range remounts
-  /// the field when the filter is changed from elsewhere (e.g. «مسح الفلاتر»),
-  /// so the visible range always reflects the live filter.
-  Widget _dateRangeField({
-    required String label,
-    DateTime? from,
-    DateTime? to,
-    required void Function(DateTime? from, DateTime? to) onChanged,
-  }) => VDateRangeField(
-    key: ValueKey(
-      '$label-${from?.toIso8601String() ?? ''}-${to?.toIso8601String() ?? ''}',
-    ),
-    label: label,
-    from: from,
-    to: to,
-    dense: true,
-    onChanged: onChanged,
   );
 
   /// The applied order-created period as inclusive local days.
@@ -998,10 +1016,13 @@ class _WebOrdersView extends StatelessWidget {
       child: Container(
         color: VColors.softBlue,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
+        // One row, never wrapped: on a narrow desktop the bar scrolls sideways
+        // on its own instead of pushing the grid down with a second line.
+        child: _FilterStrip(
+          gap: 8,
+          chevrons: false,
+          bottomPad: 2,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Row(
               mainAxisSize: MainAxisSize.min,
@@ -1582,6 +1603,123 @@ class _WebOrdersView extends StatelessWidget {
       child: child,
     ),
   );
+}
+
+/// A single, NON-wrapping horizontal strip shared by the filter bar and the
+/// bulk-operations bar. Every child lives on the one line; when they are wider
+/// than the viewport the strip scrolls sideways ON ITS OWN — the page never
+/// scrolls horizontally — with a visible scrollbar and (optionally) chevron
+/// buttons, so the affordance is obvious.
+class _FilterStrip extends StatefulWidget {
+  const _FilterStrip({
+    required this.children,
+    required this.gap,
+    this.chevrons = true,
+    this.bottomPad = 10,
+    this.crossAxisAlignment = CrossAxisAlignment.start,
+  });
+  final List<Widget> children;
+  final double gap;
+  final bool chevrons;
+  final double bottomPad;
+  final CrossAxisAlignment crossAxisAlignment;
+
+  @override
+  State<_FilterStrip> createState() => _FilterStripState();
+}
+
+class _FilterStripState extends State<_FilterStrip> {
+  final _controller = ScrollController();
+  bool _overflow = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_sync);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
+  }
+
+  @override
+  void didUpdateWidget(covariant _FilterStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
+  }
+
+  /// Keeps the chevrons/scrollbar visible exactly while the strip overflows.
+  void _sync() {
+    if (!mounted || !_controller.hasClients) return;
+    final overflow = _controller.position.maxScrollExtent > 0.5;
+    if (overflow != _overflow) setState(() => _overflow = overflow);
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_sync);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _nudge(double delta) {
+    if (!_controller.hasClients) return;
+    final target = (_controller.offset + delta).clamp(
+      0.0,
+      _controller.position.maxScrollExtent,
+    );
+    _controller.animateTo(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final row = Row(
+      crossAxisAlignment: widget.crossAxisAlignment,
+      children: [
+        for (var i = 0; i < widget.children.length; i++) ...[
+          if (i > 0) SizedBox(width: widget.gap),
+          widget.children[i],
+        ],
+      ],
+    );
+    final scroller = Scrollbar(
+      controller: _controller,
+      thumbVisibility: _overflow,
+      scrollbarOrientation: ScrollbarOrientation.bottom,
+      thickness: 6,
+      radius: const Radius.circular(6),
+      child: SingleChildScrollView(
+        controller: _controller,
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.only(bottom: widget.bottomPad),
+        child: row,
+      ),
+    );
+    // When everything fits there is nothing to scroll: no chevrons, no thumb.
+    if (!_overflow || !widget.chevrons) return scroller;
+    // RTL: the first child sits at the right, so the right chevron reveals the
+    // earlier facets and the left chevron reveals the later ones.
+    return Row(
+      children: [
+        _chevron(
+          Icons.chevron_right,
+          'عرض الفلاتر السابقة',
+          () => _nudge(-280),
+        ),
+        Expanded(child: scroller),
+        _chevron(Icons.chevron_left, 'عرض فلاتر أخرى', () => _nudge(280)),
+      ],
+    );
+  }
+
+  Widget _chevron(IconData icon, String tooltip, VoidCallback onPressed) =>
+      IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        visualDensity: VisualDensity.compact,
+        icon: Icon(icon, size: 20),
+      );
 }
 
 /// One column of the web grid: stable sort key, Arabic label, fixed width and
