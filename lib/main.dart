@@ -80,8 +80,8 @@ Future<void> main() async {
       return;
     }
     if (!kIsWeb || webSiteKey.isNotEmpty) {
-      AppCheckGate.configure(
-        () => FirebaseAppCheck.instance.activate(
+      AppCheckGate.configure(() async {
+        await FirebaseAppCheck.instance.activate(
           providerAndroid: debugAppCheck
               ? const AndroidDebugProvider()
               // reCAPTCHA Enterprise on Android works for an APK installed
@@ -96,8 +96,19 @@ Future<void> main() async {
           providerWeb: kIsWeb
               ? FirebaseConfiguration.webAppCheckProvider(webSiteKey)
               : null,
-        ),
-      );
+        );
+        // The web App Check SDK does NOT auto-refresh its token by default
+        // (`isTokenAutoRefreshEnabled` defaults to false), so a long-idle tab can
+        // send a stale token and be rejected with 401 — surfacing as
+        // «تعذر تحميل الحساب». Turn on the SDK's own background refresh. This
+        // only refreshes tokens; it never weakens App Check enforcement.
+        try {
+          await FirebaseAppCheck.instance.setTokenAutoRefreshEnabled(true);
+        } catch (_) {
+          // Non-fatal: the gateway's forced token refresh + bounded retry still
+          // recover a stale token.
+        }
+      });
     }
     // Native builds must install the App Check provider before any Firebase
     // product (Firestore/Auth/Functions) attaches its request interceptor.
@@ -115,7 +126,10 @@ Future<void> main() async {
       unawaited(
         Future<void>.delayed(
           const Duration(milliseconds: 300),
-          AppCheckGate.wait,
+          // Fire-and-forget warm-up: swallow a failure so a slow/blocked
+          // reCAPTCHA never becomes an unhandled async error; the first
+          // protected call retries activation itself.
+          () => AppCheckGate.wait().catchError((Object _) {}),
         ),
       );
       final printBatchId = Uri.base.queryParameters['velnixPrint'];

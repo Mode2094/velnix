@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../core/app_check_gate.dart';
+import '../core/resilience.dart';
 
 /// All privileged reads and writes go through authenticated callable functions.
 /// Firestore client rules reject orders/companies/audit access by design.
@@ -11,6 +12,37 @@ class VelnixGateway {
   VelnixGateway.forTesting(this.testCall);
   Future<Map<String, dynamic>> Function(String, Map<String, dynamic>)? testCall;
   static VelnixGateway instance = VelnixGateway._();
+
+  /// Read-only callables that may be retried on a transient failure.
+  ///
+  /// Mutations are deliberately absent: a retry can never re-execute a write, a
+  /// status change or a shipment send. Anything not listed here is attempted
+  /// exactly once.
+  static const Set<String> retryableReads = {
+    'joinSession',
+    'me',
+    'dashboardStats',
+    'listOrders',
+    'searchOrders',
+    'getOrder',
+    'getOrdersByIds',
+    'resolveBarcodes',
+    'listCompanies',
+    'listMembers',
+    'listOrderCreators',
+    'listAllowedPages',
+    'getSettings',
+    'listNotices',
+    'listAudit',
+    'listSyncEvents',
+    'companyStats',
+    'listBulkOperations',
+    'getBulkOperation',
+    'pageStats',
+    'listPrintBatches',
+    'getPrintBatch',
+  };
+
   FirebaseFunctions get functions =>
       FirebaseFunctions.instanceFor(region: 'europe-west1');
   FirebaseAuth get auth => FirebaseAuth.instance;
@@ -71,22 +103,56 @@ class VelnixGateway {
     String name,
     Map<String, dynamic> data,
   ) async {
-    try {
-      await AppCheckGate.wait();
-    } catch (_) {
-      throw VelnixException('تعذر تهيئة حماية App Check؛ أعد تحميل الصفحة');
-    }
-    try {
-      final result = await functions.httpsCallable(name).call(data);
-      return Map<String, dynamic>.from(result.data as Map);
-    } on FirebaseFunctionsException catch (e) {
-      throw VelnixException(
-        callableErrorMessage(e.code, e.message),
-        code: e.code,
-      );
-    } on FirebaseAuthException catch (e) {
-      throw VelnixException(authErrorMessage(e.code));
-    }
+    // Reads get a few bounded attempts on a transient App Check / transport
+    // hiccup; a write (or any name not on the read allow-list) is attempted
+    // exactly once so a retry can never re-execute a mutation or a send.
+    final retry = TransientRetry(
+      maxAttempts: retryableReads.contains(name) ? 4 : 1,
+    );
+    return retry.run(
+      () async {
+        try {
+          await AppCheckGate.wait();
+        } catch (_) {
+          // A failed activation is retryable: AppCheckGate no longer caches it,
+          // so the next attempt starts a fresh activation.
+          throw VelnixException(
+            'تعذر تهيئة حماية App Check؛ أعد المحاولة',
+            code: 'app-check',
+          );
+        }
+        try {
+          final result = await functions.httpsCallable(name).call(data);
+          return Map<String, dynamic>.from(result.data as Map);
+        } on FirebaseFunctionsException catch (e) {
+          throw VelnixException(
+            callableErrorMessage(e.code, e.message),
+            code: e.code,
+          );
+        } on FirebaseAuthException catch (e) {
+          throw VelnixException(authErrorMessage(e.code), code: e.code);
+        }
+      },
+      isTransient: (Object error) =>
+          error is VelnixException &&
+          isTransientFailure(
+            code: error.code,
+            hasAuthUser: auth.currentUser != null,
+          ),
+      beforeRetry: (Object error) async {
+        // A rejected App Check token or an expired ID token arrives as
+        // `unauthenticated` while the user is still signed in: force one fresh
+        // ID token so the next attempt carries a valid credential. The App Check
+        // SDK refreshes its own token transparently.
+        if (error is VelnixException && error.code == 'unauthenticated') {
+          try {
+            await auth.currentUser?.getIdToken(true);
+          } catch (_) {
+            // The retry below still runs; keep the original failure if it fails.
+          }
+        }
+      },
+    );
   }
 
   Future<Map<String, dynamic>> me() => call('me');

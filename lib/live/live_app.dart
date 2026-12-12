@@ -28,6 +28,7 @@ import '../core/widgets.dart';
 import '../core/dates.dart';
 import '../core/order_paste.dart';
 import '../core/page_logo.dart';
+import '../core/resilience.dart';
 import '../models/entities.dart';
 import '../models/shipping_status.dart';
 import 'gateway.dart';
@@ -760,7 +761,8 @@ class AuthenticatedWorkspace extends StatefulWidget {
   State<AuthenticatedWorkspace> createState() => _AuthenticatedWorkspaceState();
 }
 
-class _AuthenticatedWorkspaceState extends State<AuthenticatedWorkspace> {
+class _AuthenticatedWorkspaceState extends State<AuthenticatedWorkspace>
+    with WidgetsBindingObserver {
   late Future<Map<String, dynamic>> _session;
   Future<Map<String, dynamic>> get session => _session;
   set session(Future<Map<String, dynamic>> next) {
@@ -768,10 +770,77 @@ class _AuthenticatedWorkspaceState extends State<AuthenticatedWorkspace> {
     // Observe it immediately, retaining the same error for the blocking UI.
     next.ignore();
     _session = next;
+    // Auto-recovery: a TRANSIENT failure (transport / App Check / a
+    // still-signed-in `unauthenticated`) keeps the session and re-runs the load
+    // with backoff, so a passing hiccup never needs «إعادة المحاولة». A real
+    // denial (disabled account, genuinely expired session) is surfaced at once.
+    next.then<void>(
+      (_) {
+        if (!mounted) return;
+        _retryAttempt = 0;
+        _retryTimer?.cancel();
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        if (_isTransient(error)) {
+          _scheduleRetry();
+        } else {
+          _retryTimer?.cancel();
+          _retryAttempt = 0;
+        }
+      },
+    );
+  }
+
+  Timer? _retryTimer;
+  int _retryAttempt = 0;
+
+  /// Automatic reconnects attempted before the blocking screen is shown. Until
+  /// then the employee sees a calm loading state, never an error.
+  static const int _silentRetries = 3;
+
+  /// A failure the SDK/backend can clear on its own: a transient transport
+  /// code, App Check activation, or `unauthenticated` while still signed in.
+  bool _isTransient(Object? error) {
+    final code = switch (error) {
+      VelnixException e => e.code,
+      FirebaseException e => e.code,
+      _ => null,
+    };
+    return isTransientFailure(
+      code: code,
+      hasAuthUser: VelnixGateway.instance.auth.currentUser != null,
+    );
+  }
+
+  void _scheduleRetry() {
+    _retryTimer?.cancel();
+    final seconds = reconnectDelaySeconds(_retryAttempt);
+    _retryAttempt++;
+    _retryTimer = Timer(Duration(seconds: seconds), _reload);
+  }
+
+  void _reload() {
+    if (!mounted) return;
+    _retryTimer?.cancel();
+    setState(() => session = loadSession());
+  }
+
+  /// Manual «إعادة المحاولة»: restart the silent window so the user immediately
+  /// sees the calm loader again instead of the error screen.
+  void _manualReload() {
+    _retryAttempt = 0;
+    _reload();
   }
 
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? joinDecision;
 
+  /// Loads the signed-in member's session.
+  ///
+  /// The gateway already retries `joinSession` a bounded number of times on a
+  /// transient App Check / transport failure, so this only decides whether the
+  /// failure ENDS the session. It keeps a valid session on any transient error
+  /// so the employee can recover without re-authenticating.
   Future<Map<String, dynamic>> loadSession() async {
     _prefetchWorkspace();
     try {
@@ -789,38 +858,14 @@ class _AuthenticatedWorkspaceState extends State<AuthenticatedWorkspace> {
         'member': await VelnixGateway.instance.me(),
       };
     } on VelnixException catch (e) {
-      if (e.code == 'unauthenticated') {
-        final user = VelnixGateway.instance.auth.currentUser;
-        // A genuinely invalid session (no Firebase user) ends and returns to
-        // the login screen.
-        if (shouldEndSession(errorCode: e.code, hasAuthUser: user != null)) {
-          VelnixGateway.instance.clearCache();
-          return {'status': 'signed_out'};
-        }
-        // The user IS signed in, so 'unauthenticated' means a rejected App Check
-        // / device-attestation or a transient token problem. Force a fresh ID
-        // token once and retry the call a single time; never loop. If it still
-        // fails, keep the session and surface clear guidance so the user can
-        // retry rather than being forced to log out.
-        try {
-          await user!.getIdToken(true);
-          final status = await VelnixGateway.instance.call('joinSession');
-          if (status['status'] != 'approved') return status;
-          final member = status['member'];
-          if (member is Map) {
-            return {
-              'status': 'approved',
-              'member': Map<String, dynamic>.from(member),
-            };
-          }
-          return {
-            'status': 'approved',
-            'member': await VelnixGateway.instance.me(),
-          };
-        } on VelnixException catch (retry) {
-          if (retry.code == 'unauthenticated') rethrow;
-          rethrow;
-        }
+      // `unauthenticated` with no Firebase user is a genuinely dead session; any
+      // other failure keeps the session so the employee can recover.
+      if (shouldEndSession(
+        errorCode: e.code,
+        hasAuthUser: VelnixGateway.instance.auth.currentUser != null,
+      )) {
+        VelnixGateway.instance.clearCache();
+        return {'status': 'signed_out'};
       }
       rethrow;
     }
@@ -841,6 +886,7 @@ class _AuthenticatedWorkspaceState extends State<AuthenticatedWorkspace> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     session = loadSession();
     final uid = VelnixGateway.instance.auth.currentUser!.uid;
     joinDecision = FirebaseFirestore.instance
@@ -898,7 +944,18 @@ class _AuthenticatedWorkspaceState extends State<AuthenticatedWorkspace> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The tab/app came back after idle. Try at once instead of waiting for the
+    // next backoff tick, so returning to the page recovers immediately.
+    if (state == AppLifecycleState.resumed && _retryAttempt > 0) {
+      _manualReload();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _retryTimer?.cancel();
     membership?.cancel();
     joinDecision?.cancel();
     super.dispose();
@@ -913,6 +970,16 @@ class _AuthenticatedWorkspaceState extends State<AuthenticatedWorkspace> {
       }
       if (!snap.hasData || snap.hasError) {
         if (snap.hasError) {
+          // During the silent-recovery window a transient App Check / transport
+          // rejection keeps showing the calm loader: the background retry with
+          // backoff owns the recovery, so a passing hiccup is never announced as
+          // an error. Only a sustained failure (or a real denial) reaches the
+          // screen below.
+          if (_isTransient(snap.error) && _retryAttempt <= _silentRetries) {
+            return const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            );
+          }
           // A transient App Check / transport rejection must never look like a
           // raw "Unauthenticated" crash. The session is kept; the user can
           // retry, and sign-out stays available but is not forced.
@@ -948,8 +1015,7 @@ class _AuthenticatedWorkspaceState extends State<AuthenticatedWorkspace> {
                       ),
                       const SizedBox(height: 16),
                       FilledButton.icon(
-                        onPressed: () =>
-                            setState(() => session = loadSession()),
+                        onPressed: _manualReload,
                         icon: const Icon(Icons.refresh),
                         label: const Text('إعادة المحاولة'),
                       ),
