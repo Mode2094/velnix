@@ -321,6 +321,32 @@ class _LiveDashboardState extends State<LiveDashboard> {
     height: 1.25,
     color: VColors.ink,
   );
+
+  /// Android reduces the card height after dropping the per-status summary:
+  /// a two-line title block, the count and the optional amount. The web keeps
+  /// its original metrics.
+  static const _cardMinHeight = kIsWeb ? 148.0 : 128.0;
+  static const _cardPadding = kIsWeb ? 16.0 : 14.0;
+  static const _gapAfterTitle = kIsWeb ? 14.0 : 12.0;
+  static const _gapBeforeAmount = kIsWeb ? 7.0 : 6.0;
+
+  /// Android shows the FULL card title (no `...` truncation) on up to two
+  /// lines, inside a fixed-height block so every card keeps the same height.
+  /// The web keeps its single-line ellipsis so its four-up row never grows.
+  Widget _titleBlock(String title) => kIsWeb
+      ? Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: _cardTitleStyle,
+        )
+      : SizedBox(
+          height: 36,
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(title, maxLines: 2, style: _cardTitleStyle),
+          ),
+        );
   static const _cardCountStyle = TextStyle(
     fontSize: 26,
     fontWeight: FontWeight.w900,
@@ -360,18 +386,11 @@ class _LiveDashboardState extends State<LiveDashboard> {
               size: 19,
             ),
             const SizedBox(width: 7),
-            const Expanded(
-              child: Text(
-                'المتاجر',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _cardTitleStyle,
-              ),
-            ),
+            Expanded(child: _titleBlock('المتاجر')),
             const Icon(Icons.chevron_left, color: VColors.muted, size: 18),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: _gapAfterTitle),
         const Text('قريبًا...', style: _cardMutedStyle),
       ],
     ),
@@ -391,25 +410,21 @@ class _LiveDashboardState extends State<LiveDashboard> {
               size: 19,
             ),
             const SizedBox(width: 7),
-            const Expanded(
-              child: Text(
-                'جميع طلبات المتجر',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _cardTitleStyle,
-              ),
-            ),
+            Expanded(child: _titleBlock('جميع طلبات المتجر')),
             const Icon(Icons.chevron_left, color: VColors.muted, size: 18),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: _gapAfterTitle),
         _countRow(data.count),
         if (widget.policy.viewAmounts) ...[
-          const SizedBox(height: 7),
+          const SizedBox(height: _gapBeforeAmount),
           Text(displayAmount(data.amountMinor / 1000), style: _cardAmountStyle),
         ],
-        const SizedBox(height: 12),
-        _cardSummary(data),
+        // Android-only simplification: the home cards show the title, the count
+        // and the amount only. The per-status breakdown (labels + colour dots)
+        // stays available by tapping the card into its status grid, and on the
+        // web, which is unchanged.
+        if (kIsWeb) ...[const SizedBox(height: 12), _cardSummary(data)],
       ],
     ),
   );
@@ -451,21 +466,14 @@ class _LiveDashboardState extends State<LiveDashboard> {
           children: [
             Icon(icon, color: VColors.brand, size: 19),
             const SizedBox(width: 7),
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _cardTitleStyle,
-              ),
-            ),
+            Expanded(child: _titleBlock(title)),
             const Icon(Icons.chevron_left, color: VColors.muted, size: 18),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: _gapAfterTitle),
         _countRow(data.count),
         if (widget.policy.viewAmounts) ...[
-          const SizedBox(height: 7),
+          const SizedBox(height: _gapBeforeAmount),
           Text(
             displayAmount(data.amountMinor / 1000),
             maxLines: 1,
@@ -473,8 +481,13 @@ class _LiveDashboardState extends State<LiveDashboard> {
             style: _cardAmountStyle,
           ),
         ],
-        const SizedBox(height: 12),
-        _cardSummary(summary ?? data, labelOf: labelOf, colorOf: colorOf),
+        // Android-only simplification: no per-status mini-details under the
+        // card. The full breakdown is one tap away in the status grid. The web
+        // keeps its compact status summary.
+        if (kIsWeb) ...[
+          const SizedBox(height: 12),
+          _cardSummary(summary ?? data, labelOf: labelOf, colorOf: colorOf),
+        ],
       ],
     ),
   );
@@ -501,8 +514,8 @@ class _LiveDashboardState extends State<LiveDashboard> {
         hoverColor: VColors.softBlue.withValues(alpha: .6),
         focusColor: VColors.softBlue,
         child: Container(
-          constraints: const BoxConstraints(minHeight: 148),
-          padding: const EdgeInsets.all(16),
+          constraints: const BoxConstraints(minHeight: _cardMinHeight),
+          padding: const EdgeInsets.all(_cardPadding),
           child: child,
         ),
       ),

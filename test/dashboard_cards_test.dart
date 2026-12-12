@@ -93,7 +93,10 @@ void main() {
     // delivery facet; the delivery card shows its own count (9).
     expect(find.text('18'), findsWidgets);
     expect(find.text('9'), findsOneWidget);
-    expect(find.textContaining('جديد'), findsWidgets);
+    // Android (the test VM is not web) shows the title, count and amount only:
+    // no per-status mini-details or colour dots under the cards.
+    expect(find.textContaining('جديد:'), findsNothing);
+    expect(find.textContaining('قيد المراجعة:'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -252,7 +255,7 @@ void main() {
   });
 
   testWidgets(
-    'internal grid is internal-only; delivery card ranks carrier states',
+    'internal grid is internal-only; android cards drop the status details',
     (tester) async {
       VelnixGateway.instance = VelnixGateway.forTesting((name, _) async {
         if (name == 'dashboardStats') {
@@ -299,16 +302,43 @@ void main() {
       expect(find.text('قيد التوصيل'), findsNothing);
       expect(find.text('مرتجع'), findsNothing);
 
-      // The «طلبات شركة التوصيل» card counts the carrier-confirmed orders (9, the
-      // `delivery` facet) and ranks the REAL carrier states, never the internal
-      // statuses. The overlapping carrier facet is not the count.
+      // Android dashboard: every card shows its FULL title, the count and the
+      // amount only — no per-status mini-details under the cards — and all the
+      // cards share one height. The full breakdown stays one tap away.
       await tester.pumpWidget(
         app(LiveDashboard(policy: policy(), onNavigate: (_, _) {})),
       );
       await tester.pumpAndSettle();
       expect(find.text('9'), findsOneWidget);
-      expect(find.text('قيد انتظار الموافقة: 7'), findsOneWidget);
-      expect(find.text('في مخزن الشحن: 1'), findsOneWidget);
+      expect(find.text('جميع طلبات المتجر'), findsOneWidget);
+      expect(find.text('طلبات شركة التوصيل'), findsOneWidget);
+      expect(find.textContaining('قيد انتظار الموافقة:'), findsNothing);
+      expect(find.textContaining('في مخزن الشحن:'), findsNothing);
+      expect(find.textContaining('جديد:'), findsNothing);
+      // Every card is the same height: no summary line, one tidy grid.
+      final heights = [
+        for (final title in const [
+          'جميع طلبات المتجر',
+          'الطلبات الداخلية',
+          'طلبات شركة التوصيل',
+          'المتاجر',
+        ])
+          tester
+              .getSize(
+                find
+                    .ancestor(
+                      of: find.text(title),
+                      matching: find.byType(Material),
+                    )
+                    .first,
+              )
+              .height,
+      ];
+      expect(
+        heights.toSet().length,
+        1,
+        reason: 'card heights must match: $heights',
+      );
       expect(tester.takeException(), isNull);
     },
   );
