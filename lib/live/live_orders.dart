@@ -1183,8 +1183,11 @@ class _LiveOrdersState extends State<LiveOrders> {
                   (s) => DropdownMenuItem(value: s.name, child: Text(s.label)),
                 )
               else
-                ...statusLabels.entries.map(
-                  (e) => DropdownMenuItem(value: e.key, child: Text(e.value)),
+                // «حالة الطلب» is the INTERNAL store vocabulary only. The carrier
+                // states «تم الإرسال» / «قيد التوصيل» / «مرتجع» belong to the
+                // delivery company and are filtered through «حالة الشحنة».
+                ...internalChangeableStatuses.map(
+                  (s) => DropdownMenuItem(value: s.name, child: Text(s.label)),
                 ),
             ],
             onChanged: (v) {

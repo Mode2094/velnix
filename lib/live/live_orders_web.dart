@@ -901,15 +901,13 @@ class _WebOrdersView extends StatelessWidget {
   /// explicit flex weight, so the row shares the width precisely and never
   /// overflows or wraps — no horizontal scroll and no hidden condition.
   List<_Facet> _primaryFacets(BuildContext context) {
-    // The internal status vocabulary the section's own cards use: every internal
-    // status INCLUDING «مرتجع», but never the carrier-driven «تم الإرسال» /
-    // «قيد التوصيل» — those live in the independent «حالة الشحنة» facet.
-    final internalStatuses = OrderStatus.values.where(
-      (s) => s != OrderStatus.dispatched && s != OrderStatus.inTransit,
-    );
+    // The internal status vocabulary the section's own cards use: ONLY the
+    // internal store statuses. The carrier states «تم الإرسال» / «قيد التوصيل» /
+    // «مرتجع» are driven by the delivery flow and live in the independent
+    // «حالة الشحنة» facet, so they are never mixed into «الحالة الداخلية».
     final statusItems = <String, String>{
       'all': 'الكل',
-      for (final s in internalStatuses) s.name: s.label,
+      for (final s in internalChangeableStatuses) s.name: s.label,
     };
     final shippingItems = <String, String>{
       'all': 'الكل',

@@ -251,6 +251,68 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'internal grid is internal-only; delivery card ranks carrier states',
+    (tester) async {
+      VelnixGateway.instance = VelnixGateway.forTesting((name, _) async {
+        if (name == 'dashboardStats') {
+          return {
+            'counters': {
+              for (final bucket in ['all', 'delivery', 'internal'])
+                bucket: {
+                  for (final status in statusLabels.keys)
+                    status: {
+                      'count': bucket == 'all' ? 2 : 1,
+                      'amountMinor': 1000,
+                    },
+                },
+              'shipping': {
+                for (final s in ShippingStatus.values)
+                  s.name: {
+                    'count': s == ShippingStatus.awaitingPickup ? 7 : 1,
+                    'amountMinor': 1000,
+                  },
+              },
+            },
+            'partial': false,
+          };
+        }
+        throw StateError(name);
+      });
+      await viewport(tester, 390);
+
+      // The internal bucket grid (phone, not web) must show the internal store
+      // vocabulary only — never the carrier states.
+      await tester.pumpWidget(
+        app(
+          LiveBucketStatusGrid(
+            policy: policy(),
+            bucket: 'internal',
+            onOpenOrders: (_, _, _) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('جديد'), findsOneWidget);
+      expect(find.text('ملغي'), findsOneWidget);
+      expect(find.text('تم الإرسال'), findsNothing);
+      expect(find.text('قيد التوصيل'), findsNothing);
+      expect(find.text('مرتجع'), findsNothing);
+
+      // The «طلبات شركة التوصيل» card counts the carrier-confirmed orders (9, the
+      // `delivery` facet) and ranks the REAL carrier states, never the internal
+      // statuses. The overlapping carrier facet is not the count.
+      await tester.pumpWidget(
+        app(LiveDashboard(policy: policy(), onNavigate: (_, _) {})),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('9'), findsOneWidget);
+      expect(find.text('قيد انتظار الموافقة: 7'), findsOneWidget);
+      expect(find.text('في مخزن الشحن: 1'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final width in [320.0, 390.0, 768.0, 1440.0]) {
     testWidgets('cards stay responsive at ${width.toInt()} px', (tester) async {
       VelnixGateway.instance = VelnixGateway.forTesting((name, _) async {

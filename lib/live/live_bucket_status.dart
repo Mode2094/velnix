@@ -134,20 +134,16 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
     final bucket = Map<String, dynamic>.from(
       counters[widget.bucket] as Map? ?? {},
     );
-    // Web-only: the internal section shows ONLY the internal accounting statuses.
-    // The carrier/dispatch states «تم الإرسال» (dispatched) and «قيد التوصيل»
-    // (inTransit) are driven by the delivery flow, so they belong to the delivery
-    // section and its status filters and are never mixed into the internal grid.
-    // Android keeps the legacy nine-card grid untouched.
-    final internalWebFilter = kIsWeb && widget.bucket == 'internal';
-    final statuses = internalWebFilter
-        ? OrderStatus.values
-              .where(
-                (s) =>
-                    s != OrderStatus.dispatched && s != OrderStatus.inTransit,
-              )
-              .toList()
-        : OrderStatus.values;
+    // The internal section shows ONLY the internal store statuses (جديد، قيد
+    // المراجعة، قيد التجهيز، جاهز للتسليم، تم التسليم، ملغي). The carrier/dispatch
+    // states «تم الإرسال» (dispatched)، «قيد التوصيل» (inTransit) and «مرتجع»
+    // (returned) are driven by the delivery flow and live in the delivery
+    // section's «حالة الشحنة» facet, so they are never mixed into the internal
+    // grid on the phone or the web.
+    final internal = widget.bucket == 'internal';
+    final statuses = internal
+        ? internalChangeableStatuses
+        : OrderStatus.values.toList();
     final tiles = [
       for (final status in statuses)
         _StatusTile(
@@ -157,7 +153,7 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
           color: status.color,
           count: (bucket[status.name] as Map?)?['count'] as int? ?? 0,
           facet: 'status',
-          note: internalWebFilter && status == OrderStatus.delivered
+          note: internal && status == OrderStatus.delivered
               ? 'تأكيد محاسبي يدوي بعد مطابقة كشف الشركة'
               : null,
         ),
@@ -167,7 +163,7 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
     // the internal section without joining the internal status total, and it
     // never changes the order, its amounts or `deliveryAccepted`. Suspicions
     // (needs_review) are shown as a reminder and are never counted as deletions.
-    if (internalWebFilter) {
+    if (internal && kIsWeb) {
       final control = Map<String, dynamic>.from(
         counters['carrierDeletion'] as Map? ?? {},
       );
@@ -322,7 +318,7 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
               Text(
                 shipping
                     ? 'حالات شركة التوصيل الفعلية كما وردت من الشركة — لا تُخلط مع حالة الطلب الداخلية'
-                    : kIsWeb && widget.bucket == 'internal'
+                    : widget.bucket == 'internal'
                     ? 'حالات داخلية فقط. «تم التسليم» تأكيد محاسبي يدوي بعد مطابقة كشف شركة التوصيل، ولا يتغيّر تلقائياً مع حالة الشحنة.'
                     : 'اختر حالة داخلية لعرض الطلبات المطابقة',
                 style: const TextStyle(color: VColors.muted),

@@ -218,9 +218,12 @@ class _LiveDashboardState extends State<LiveDashboard> {
     },
   );
 
-  _ScopeTotals _scopeTotals(dynamic source) {
+  _ScopeTotals _scopeTotals(dynamic source, {Iterable<String>? keys}) {
     final map = Map<String, dynamic>.from(source as Map? ?? {});
-    final order = statusLabels.keys.toList();
+    // The status vocabulary is explicit so the internal queue can never rank a
+    // carrier/dispatch state («تم الإرسال»، «قيد التوصيل»، «مرتجع») and the
+    // delivery queue can never rank an internal store status.
+    final order = (keys ?? statusLabels.keys).toList();
     var count = 0;
     var amountMinor = 0;
     final ranked = <MapEntry<String, int>>[];
@@ -251,7 +254,20 @@ class _LiveDashboardState extends State<LiveDashboard> {
 
   Widget _cards(Map<String, dynamic> counters, _ScopeTotals all) {
     final delivery = _scopeTotals(counters['delivery']);
-    final internal = _scopeTotals(counters['internal']);
+    // The delivery card's COUNT is the carrier-confirmed shipment total (the
+    // `delivery` facet: deliveryAccepted == true). Its summary ranks the REAL
+    // carrier states reported by the delivery company, never the internal store
+    // statuses.
+    final deliveryStates = _scopeTotals(
+      counters['shipping'],
+      keys: [for (final s in ShippingStatus.values) s.name],
+    );
+    // The internal card is the not-yet-accepted queue, ranked by the internal
+    // store statuses only.
+    final internal = _scopeTotals(
+      counters['internal'],
+      keys: [for (final s in internalChangeableStatuses) s.name],
+    );
     // Three operational queues, each its own scope: the whole store book, the
     // internal (not-yet-accepted) queue, and the accepted delivery queue. The
     // «جميع طلبات المتجر» card IS the store-wide order book, so it is not
@@ -268,6 +284,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
       icon: Icons.local_shipping_outlined,
       data: delivery,
       bucket: 'delivery',
+      summary: deliveryStates,
+      labelOf: (key) => ShippingStatus.parse(key)?.label ?? key,
+      colorOf: (key) => shippingStatusColor(ShippingStatus.parse(key)),
     );
     final storesCard = _storesCard();
     final cards = [storeCard, internalCard, deliveryCard, storesCard];
@@ -419,6 +438,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
     required IconData icon,
     required _ScopeTotals data,
     required String bucket,
+    _ScopeTotals? summary,
+    String Function(String key)? labelOf,
+    Color Function(String key)? colorOf,
     VoidCallback? onOpen,
   }) => _cardShell(
     onTap: onOpen ?? () => _openBucket(bucket),
@@ -452,7 +474,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
           ),
         ],
         const SizedBox(height: 12),
-        _cardSummary(data),
+        _cardSummary(summary ?? data, labelOf: labelOf, colorOf: colorOf),
       ],
     ),
   );
@@ -489,11 +511,19 @@ class _LiveDashboardState extends State<LiveDashboard> {
 
   /// Concise, non-crowded summary for a dashboard card: the two busiest
   /// statuses, or a clear empty note. The full breakdown lives on the status
-  /// grid opened by tapping the card.
-  Widget _cardSummary(_ScopeTotals data) {
+  /// grid opened by tapping the card. [labelOf]/[colorOf] override the default
+  /// internal-status vocabulary so the delivery card can render the carrier
+  /// states instead.
+  Widget _cardSummary(
+    _ScopeTotals data, {
+    String Function(String key)? labelOf,
+    Color Function(String key)? colorOf,
+  }) {
     if (data.ranked.isEmpty) {
       return const Text('لا توجد طلبات في هذا النطاق.', style: _cardMutedStyle);
     }
+    final label = labelOf ?? (key) => statusLabels[key] ?? key;
+    final color = colorOf ?? (key) => statusColors[key] ?? VColors.brand;
     final top = data.ranked.take(2).toList();
     return Row(
       children: [
@@ -504,12 +534,12 @@ class _LiveDashboardState extends State<LiveDashboard> {
             margin: const EdgeInsetsDirectional.only(end: 5),
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: statusColors[entry.key] ?? VColors.brand,
+              color: color(entry.key),
             ),
           ),
           Flexible(
             child: Text(
-              '${statusLabels[entry.key]}: ${entry.value}',
+              '${label(entry.key)}: ${entry.value}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: _cardSummaryStyle,
