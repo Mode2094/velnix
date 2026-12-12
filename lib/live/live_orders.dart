@@ -1183,12 +1183,18 @@ class _LiveOrdersState extends State<LiveOrders> {
                   (s) => DropdownMenuItem(value: s.name, child: Text(s.label)),
                 )
               else
-                // «حالة الطلب» is the INTERNAL store vocabulary only. The carrier
-                // states «تم الإرسال» / «قيد التوصيل» / «مرتجع» belong to the
-                // delivery company and are filtered through «حالة الشحنة».
-                ...internalChangeableStatuses.map(
-                  (s) => DropdownMenuItem(value: s.name, child: Text(s.label)),
-                ),
+                // «حالة الطلب» is the INTERNAL store vocabulary in the internal
+                // scope. The carrier states «تم الإرسال» / «قيد التوصيل» /
+                // «مرتجع» are driven by the delivery company and are filtered
+                // through «حالة الشحنة». The store-wide «all» scope keeps every
+                // status so its own grid tiles stay reachable.
+                ...(bucket == 'internal'
+                        ? internalChangeableStatuses
+                        : OrderStatus.values)
+                    .map(
+                      (s) =>
+                          DropdownMenuItem(value: s.name, child: Text(s.label)),
+                    ),
             ],
             onChanged: (v) {
               setState(() {
