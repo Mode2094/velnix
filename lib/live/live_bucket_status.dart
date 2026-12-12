@@ -104,70 +104,21 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
   void refresh() =>
       setState(() => request = VelnixGateway.instance.dashboard({}, true));
 
-  /// Reads the correct counter facet for this bucket. On Android the delivery
-  /// bucket shows TWO clearly separated groups: the operational lifecycle of
-  /// assigned orders (never sent / sending / needs review / send confirmed) and,
-  /// below it, the real carrier states reported by the delivery company. On the
-  /// web the operational group is not rendered at all — the delivery dashboard
-  /// shows ONLY the real carrier states (the requirements still live in the
-  /// order lists and their dedicated processing paths). Every other bucket shows
-  /// the internal order statuses. The `all` facet stays the single grand total
-  /// and is never derived from the delivery facets.
+  /// Reads the correct counter facet for this bucket. The delivery bucket shows
+  /// ONLY the real carrier states reported by the delivery company, on the phone
+  /// and the web alike. Every other bucket shows the internal order statuses.
+  /// The `all` facet stays the single grand total and is never derived from the
+  /// delivery facets.
   List<_StatusTile> _tiles(Map<String, dynamic> data) {
     final counters = Map<String, dynamic>.from(data['counters'] as Map? ?? {});
     if (bucketShowsShipping(widget.bucket)) {
-      final operations = Map<String, dynamic>.from(
-        counters['operations'] as Map? ?? {},
-      );
       final shippingFacet = Map<String, dynamic>.from(
         counters['shipping'] as Map? ?? {},
       );
       int countOf(Map<String, dynamic> f, String key) =>
           (f[key] as Map?)?['count'] as int? ?? 0;
-      // Operational lifecycle of assigned orders. Built only when it will be
-      // shown (Android); the web returns the carrier states alone.
-      final operational = <_StatusTile>[
-        // Operational lifecycle: an assigned order that was never sent must not
-        // be presented as a carrier state.
-        _StatusTile(
-          wire: 'unshipped',
-          label: 'غير مرسلة (بانتظار الإرسال)',
-          icon: Icons.pending_actions_outlined,
-          color: const Color(0xFF8A5A00),
-          count: countOf(operations, 'unshipped'),
-          facet: 'dispatch',
-          note: 'معيّنة لشركة، لم تُرسل بعد',
-        ),
-        _StatusTile(
-          wire: 'sending',
-          label: 'جاري الإرسال',
-          icon: Icons.upload_outlined,
-          color: const Color(0xFF176391),
-          count: countOf(operations, 'sending'),
-          facet: 'dispatch',
-          note: 'محاولة إرسال قيد التنفيذ',
-        ),
-        _StatusTile(
-          wire: 'review',
-          label: 'تحتاج مراجعة',
-          icon: Icons.help_outline,
-          color: const Color(0xFFB52B3F),
-          count: countOf(operations, 'needs_review'),
-          facet: 'dispatch',
-          note: 'نتيجة إرسال غير مؤكدة أو توقف التحقق',
-        ),
-        _StatusTile(
-          wire: 'sent',
-          label: 'تم تأكيد إنشاء الشحنة',
-          icon: Icons.mark_email_read_outlined,
-          color: const Color(0xFF006D55),
-          count: countOf(operations, 'confirmed'),
-          facet: 'dispatch',
-          note: 'شحنة موجودة لدى الشركة؛ الاعتماد يظهر في تفاصيل الطلب',
-        ),
-      ];
       // Carrier vocabulary, only from the shipping facet.
-      final carrier = <_StatusTile>[
+      return <_StatusTile>[
         for (final status in ShippingStatus.values)
           _StatusTile(
             wire: status.name,
@@ -179,9 +130,6 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
             note: _shippingNote(status),
           ),
       ];
-      // Web hides the operational group entirely; Android keeps the two-group
-      // layout. The list and its per-item handling stay available elsewhere.
-      return kIsWeb ? carrier : [...operational, ...carrier];
     }
     final bucket = Map<String, dynamic>.from(
       counters[widget.bucket] as Map? ?? {},
@@ -351,17 +299,12 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
     final shipping = bucketShowsShipping(widget.bucket);
     final counters = Map<String, dynamic>.from(data['counters'] as Map? ?? {});
     // For the delivery bucket the total must reflect the orders the section
-    // actually covers. The carrier states overlap (a shipped order is both "out
-    // for delivery" and later "delivered"), so they are never summed.
-    //   • Web    : the carrier-confirmed shipments only (deliveryAccepted == true),
-    //              the same subset the bucket's order list uses.
-    //   • Android: the operational partition of assigned orders (unchanged).
+    // actually covers: the carrier-confirmed shipments only
+    // (deliveryAccepted == true), the same subset the bucket's order list uses.
+    // The carrier states themselves overlap (a shipped order is both "out for
+    // delivery" and later "delivered"), so they are never summed.
     final total = shipping
-        ? (kIsWeb
-              ? _deliveryAcceptedTotal(counters)
-              : tiles
-                    .where((t) => t.facet == 'dispatch')
-                    .fold<int>(0, (acc, t) => acc + t.count))
+        ? _deliveryAcceptedTotal(counters)
         : tiles
               .where((t) => t.facet != 'deleted')
               .fold<int>(0, (acc, tile) => acc + tile.count);
@@ -378,9 +321,7 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
             children: [
               Text(
                 shipping
-                    ? (kIsWeb
-                          ? 'حالات شركة التوصيل الفعلية كما وردت من الشركة — لا تُخلط مع حالة الطلب الداخلية'
-                          : 'حالة الإرسال التشغيلية، ثم حالات شركة التوصيل الفعلية — كل مجموعة مستقلة')
+                    ? 'حالات شركة التوصيل الفعلية كما وردت من الشركة — لا تُخلط مع حالة الطلب الداخلية'
                     : kIsWeb && widget.bucket == 'internal'
                     ? 'حالات داخلية فقط. «تم التسليم» تأكيد محاسبي يدوي بعد مطابقة كشف شركة التوصيل، ولا يتغيّر تلقائياً مع حالة الشحنة.'
                     : 'اختر حالة داخلية لعرض الطلبات المطابقة',
@@ -409,28 +350,17 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
     );
   }
 
-  /// Delivery bucket: the real carrier states. On Android the operational
-  /// lifecycle section is rendered above them; on the web that whole group
-  /// (header, cards and notes) is omitted, so only the carrier section remains.
+  /// Delivery bucket: the real carrier states, on the phone and the web alike.
   Widget _sectionedGrid(List<_StatusTile> tiles) {
-    final ops = tiles.where((t) => t.facet == 'dispatch').toList();
     final carriers = tiles.where((t) => t.facet == 'shipping').toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (ops.isNotEmpty) ...[
-          _sectionHeader('حالة الإرسال التشغيلية'),
-          const SizedBox(height: 10),
-          _statusGrid(ops),
-          const SizedBox(height: 26),
-        ],
         _sectionHeader('حالات شركة التوصيل الفعلية'),
         const SizedBox(height: 6),
-        Text(
-          kIsWeb
-              ? 'تُملأ من شركة التوصيل فقط.'
-              : 'تُملأ من شركة التوصيل فقط؛ لا تُخلط مع حالة الإرسال التشغيلية.',
-          style: const TextStyle(fontSize: 11.5, color: VColors.muted),
+        const Text(
+          'تُملأ من شركة التوصيل فقط.',
+          style: TextStyle(fontSize: 11.5, color: VColors.muted),
         ),
         const SizedBox(height: 10),
         _statusGrid(carriers),

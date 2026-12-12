@@ -210,14 +210,6 @@ void main() {
                   'amountMinor': 1000,
                 },
             },
-            // Operational lifecycle of assigned orders, kept apart from the
-            // carrier vocabulary: assignment is not sending.
-            'operations': {
-              'confirmed': {'count': 2, 'amountMinor': 1000},
-              'unshipped': {'count': 3, 'amountMinor': 1000},
-              'sending': {'count': 0, 'amountMinor': 0},
-              'needs_review': {'count': 1, 'amountMinor': 1000},
-            },
           },
           'partial': false,
         };
@@ -238,18 +230,18 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('طلبات شركة التوصيل'), findsWidgets);
-    // Two clearly separated sections.
-    expect(find.text('حالة الإرسال التشغيلية'), findsOneWidget);
+    // Only the real carrier states remain: the operational group is removed.
+    expect(find.text('حالة الإرسال التشغيلية'), findsNothing);
+    expect(find.text('غير مرسلة (بانتظار الإرسال)'), findsNothing);
+    expect(find.text('تحتاج مراجعة'), findsNothing);
     expect(find.text('حالات شركة التوصيل الفعلية'), findsOneWidget);
-    // The operational group shows assigned-but-unsent orders.
-    expect(find.text('غير مرسلة (بانتظار الإرسال)'), findsOneWidget);
-    expect(find.text('تحتاج مراجعة'), findsOneWidget);
     // A carrier state label, not an internal status such as «تم الإرسال».
     expect(find.text('مؤجل'), findsOneWidget);
     expect(find.text('تم الإرسال'), findsNothing);
-    // The grand total is the operational partition only (2+3+0+1 = 6), never
-    // the carrier facet added on top.
-    expect(find.text('الإجمالي: 6 طلب'), findsOneWidget);
+    // The grand total is the carrier-confirmed delivery subset (the `delivery`
+    // facet: 4 for the dispatched status + 1 for the other eight = 12), never
+    // the overlapping carrier facet summed on top.
+    expect(find.text('الإجمالي: 12 طلب'), findsOneWidget);
     final deferredTile = find.text('مؤجل');
     await tester.ensureVisible(deferredTile);
     await tester.pumpAndSettle();
