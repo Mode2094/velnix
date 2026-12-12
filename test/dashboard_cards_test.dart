@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:velnix/core/theme.dart';
 import 'package:velnix/live/gateway.dart';
 import 'package:velnix/live/live_app.dart';
+import 'package:velnix/models/entities.dart';
 import 'package:velnix/models/shipping_status.dart';
 
 void main() {
@@ -259,13 +260,24 @@ void main() {
     (tester) async {
       VelnixGateway.instance = VelnixGateway.forTesting((name, _) async {
         if (name == 'dashboardStats') {
+          // The INTERNAL facet deliberately carries a non-zero legacy CARRIER
+          // status key too, so the card's COUNT must cover every key the server
+          // returns — not only the internal vocabulary — or its number would
+          // under-count the list its tap opens.
+          final internalNames = {
+            for (final s in internalChangeableStatuses) s.name,
+          };
           return {
             'counters': {
               for (final bucket in ['all', 'delivery', 'internal'])
                 bucket: {
                   for (final status in statusLabels.keys)
                     status: {
-                      'count': bucket == 'all' ? 2 : 1,
+                      'count': bucket == 'all'
+                          ? 3
+                          : bucket == 'internal'
+                          ? (internalNames.contains(status) ? 2 : 1)
+                          : 1,
                       'amountMinor': 1000,
                     },
                 },
@@ -309,6 +321,10 @@ void main() {
         app(LiveDashboard(policy: policy(), onNavigate: (_, _) {})),
       );
       await tester.pumpAndSettle();
+      // Internal = 6 internal statuses × 2 + 3 carrier/legacy statuses × 1 = 15
+      // (every key counted); delivery = 9 × 1 = 9. Distinct, so the check below
+      // proves the internal card counted the carrier-status key too.
+      expect(find.text('15'), findsOneWidget);
       expect(find.text('9'), findsOneWidget);
       expect(find.text('جميع طلبات المتجر'), findsOneWidget);
       expect(find.text('طلبات شركة التوصيل'), findsOneWidget);

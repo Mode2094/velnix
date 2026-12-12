@@ -119,24 +119,30 @@ Color shippingStatusColor(ShippingStatus? status) => switch (status) {
   null => VColors.muted,
 };
 
-/// The label + colour a LIST row shows for an order. When the order is with a
-/// delivery company and its live shipment state is known, the carrier state wins
-/// — it is the real-world progress the store cannot change (the delivery company
-/// moved it). Otherwise the internal status the store controls is shown.
+/// The order's INTERNAL store status label + colour: exactly the value the
+/// employee set, read from `status`/`internalStatus`.
 ///
-/// This is presentation only: it is NEVER persisted, it never derives one status
-/// from the other and it never writes anything. The internal status keeps its
-/// own value in `status`/`internalStatus`; this only chooses what the chip says.
-({String label, Color color}) listStatusFor(Map<String, dynamic> order) {
-  final carrier = ShippingStatus.parse(order['shippingStatus']);
-  if (carrier != null) {
-    return (label: carrier.label, color: shippingStatusColor(carrier));
-  }
+/// It is NEVER derived from the delivery company. A carrier update changes only
+/// the shipment state, so «قيد التجهيز» stays «قيد التجهيز» and can never be
+/// replaced by a carrier state such as «قيد انتظار الموافقة».
+({String label, Color color}) internalStatusFor(Map<String, dynamic> order) {
   final status = order['status']?.toString() ?? 'created';
   return (
     label: statusLabels[status] ?? status,
     color: statusColors[status] ?? VColors.brand,
   );
+}
+
+/// The order's carrier SHIPMENT state label + colour, or null when it was never
+/// sent or the carrier value is unknown.
+///
+/// A shipment state is a SEPARATE fact shown next to the internal status under
+/// its own «الشحنة» label; it is never rendered in place of the internal status
+/// so the two vocabularies can never be read as one state.
+({String label, Color color})? shippingStatusFor(Map<String, dynamic> order) {
+  final carrier = ShippingStatus.parse(order['shippingStatus']);
+  if (carrier == null) return null;
+  return (label: carrier.label, color: shippingStatusColor(carrier));
 }
 
 const eventLabels = {

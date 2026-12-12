@@ -62,6 +62,11 @@ class _WebOrdersView extends StatelessWidget {
     _WebCol(key: 'product', label: 'المنتج', width: 180),
     _WebCol(key: 'note', label: 'الملاحظات', width: 116),
     _WebCol(key: 'status', label: 'الحالة', width: 84),
+    // The delivery company's shipment state, ALWAYS a separate column from the
+    // internal «الحالة»: the two vocabularies are never merged into one cell.
+    // It is not sortable because it is a carrier fact, not a store-controlled
+    // field, and sorting by it would suggest the store can order the carrier.
+    _WebCol(key: 'shipping', label: 'الشحنة', width: 84, sortable: false),
     _WebCol(key: 'source', label: 'المصدر', width: 68),
     _WebCol(key: 'customer', label: 'الاسم', width: 96),
     _WebCol(key: 'phone', label: 'رقم الهاتف', width: 100, ltr: true),
@@ -169,6 +174,9 @@ class _WebOrdersView extends StatelessWidget {
     'city' => o['city']?.toString() ?? '—',
     'area' => o['area']?.toString() ?? '—',
     'company' => _companyName(o),
+    // The carrier shipment state (own column). A missing shipment is shown as
+    // «لم تُرسل» — never as an internal status.
+    'shipping' => shippingStatusFor(o)?.label ?? 'لم تُرسل',
     'note' => o['note']?.toString() ?? '—',
     'amount' => displayAmount(o['amount']),
     'createdAt' => _dateTime(o['createdAt']),
@@ -967,16 +975,21 @@ class _WebOrdersView extends StatelessWidget {
           onChanged: state.webSetStatus,
         ),
       ),
-      _Facet(
-        9,
-        _dropdown(
-          label: 'الشحنة',
-          fullLabel: 'حالة الشحنة',
-          value: state.shippingStatus ?? 'all',
-          items: shippingItems,
-          onChanged: state.webSetShippingStatus,
+      // The delivery-company facet exists only where a shipment can: the
+      // store-wide and delivery scopes. The internal scope holds orders whose
+      // shipment was never accepted, so offering carrier states there would imply
+      // a shipment the order does not have — the two sections stay separate.
+      if (state.bucket != 'internal')
+        _Facet(
+          9,
+          _dropdown(
+            label: 'الشحنة',
+            fullLabel: 'حالة الشحنة',
+            value: state.shippingStatus ?? 'all',
+            items: shippingItems,
+            onChanged: state.webSetShippingStatus,
+          ),
         ),
-      ),
       _Facet(
         12,
         _dropdown(
@@ -1852,21 +1865,44 @@ class _WebOrdersView extends StatelessWidget {
       );
     }
     if (c.key == 'status') {
-      // Show the carrier's live shipment state when the order is with a delivery
-      // company, otherwise the internal status. The delivery company moves the
-      // shipment, so the list must reflect that, not a stale internal value.
-      // Display-only (see [listStatusFor]); the internal status the store set is
-      // kept visible in the tooltip so nothing is hidden.
-      final internal = o['status']?.toString() ?? 'created';
-      final internalLabel = statusLabels[internal] ?? internal;
-      final s = listStatusFor(o);
-      final tip = s.label == internalLabel
-          ? s.label
-          : 'حالة الشحنة: ${s.label}\nالحالة الداخلية: $internalLabel';
+      // «الحالة» is the INTERNAL store status — the value the employee set. It is
+      // never replaced by the delivery company's shipment state (that lives in
+      // its own «الشحنة» column), so an internally «قيد التجهيز» order can never
+      // appear as «قيد انتظار الموافقة» here.
+      final internal = internalStatusFor(o);
+      final carrier = shippingStatusFor(o);
+      final tip = carrier == null
+          ? 'الحالة الداخلية: ${internal.label}'
+          : 'الحالة الداخلية: ${internal.label}\nحالة الشحنة: ${carrier.label}';
       return _cellFrame(
         c.width,
         child: Center(
-          child: Tooltip(message: tip, child: _statusPill(s.label, s.color)),
+          child: Tooltip(
+            message: tip,
+            child: _statusPill(internal.label, internal.color),
+          ),
+        ),
+      );
+    }
+    if (c.key == 'shipping') {
+      // The carrier shipment state on its own column. «لم تُرسل» means no
+      // shipment was ever confirmed — it is NOT an internal status and it never
+      // claims the order is anywhere in the carrier's flow.
+      final carrier = shippingStatusFor(o);
+      return _cellFrame(
+        c.width,
+        child: Center(
+          child: carrier == null
+              ? const Text(
+                  'لم تُرسل',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: VColors.muted),
+                )
+              : Tooltip(
+                  message: 'حالة الشحنة لدى شركة التوصيل: ${carrier.label}',
+                  child: _statusPill(carrier.label, carrier.color),
+                ),
         ),
       );
     }

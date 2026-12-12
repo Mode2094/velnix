@@ -220,18 +220,25 @@ class _LiveDashboardState extends State<LiveDashboard> {
 
   _ScopeTotals _scopeTotals(dynamic source, {Iterable<String>? keys}) {
     final map = Map<String, dynamic>.from(source as Map? ?? {});
-    // The status vocabulary is explicit so the internal queue can never rank a
-    // carrier/dispatch state («تم الإرسال»، «قيد التوصيل»، «مرتجع») and the
-    // delivery queue can never rank an internal store status.
+    // The COUNT/AMOUNT sum EVERY key the server returned for this facet, so the
+    // card's number always equals the list its tap opens — even for a legacy
+    // record whose `status` is a carrier value (e.g. `inTransit`) the internal
+    // card would otherwise silently drop. The status VOCABULARY is still explicit
+    // for RANKING only, so the internal queue can never *rank* a carrier/dispatch
+    // state («تم الإرسال»، «قيد التوصيل»، «مرتجع») and the delivery queue can
+    // never rank an internal store status.
     final order = (keys ?? statusLabels.keys).toList();
     var count = 0;
     var amountMinor = 0;
+    for (final entry in map.entries) {
+      final info = Map<String, dynamic>.from(entry.value as Map? ?? {});
+      count += info['count'] as int? ?? 0;
+      amountMinor += info['amountMinor'] as int? ?? 0;
+    }
     final ranked = <MapEntry<String, int>>[];
     for (final status in order) {
       final info = Map<String, dynamic>.from(map[status] as Map? ?? {});
       final value = info['count'] as int? ?? 0;
-      count += value;
-      amountMinor += info['amountMinor'] as int? ?? 0;
       if (value > 0) ranked.add(MapEntry(status, value));
     }
     ranked.sort((a, b) {

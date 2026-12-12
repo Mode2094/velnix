@@ -316,7 +316,10 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
 
   Widget _resultRow(Map<String, dynamic> o) {
     final id = o['id'].toString();
-    final chip = listStatusFor(o);
+    // The chip is the order's INTERNAL status, exactly as stored. It is never
+    // replaced by the carrier's shipment state, so «قيد التجهيز» can never read
+    // as «قيد انتظار الموافقة».
+    final chip = internalStatusFor(o);
     return Padding(
       padding: const EdgeInsets.only(bottom: 9),
       child: VLivePanel(

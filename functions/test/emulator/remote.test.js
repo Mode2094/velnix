@@ -71,3 +71,22 @@ test('Click payloads cannot use invented generic status fields or close an order
   const order=(await db.doc('orders/click_unverified').get()).data();assert.equal(order.status,'dispatched');assert.equal(order.revision,3);
   assert.equal((await db.doc('deliveryInbox/click_unknown_contract/events/unverified_click').get()).exists,false);
 });
+// The carrier lifecycle must never be able to forge or erase the STORE's internal
+// status. A generic provider writes only the legacy `status`, so a record that
+// carries a preserved `internalStatus` keeps it, and one that has none is never
+// given a fabricated internal status by a carrier update.
+test('generic carrier updates preserve an existing internalStatus and never fabricate one',async()=>{
+  const preserved=db.doc('orders/remote_internal_kept');
+  await preserved.set({status:'dispatched',dispatchState:'sent',companyId:'remote_company',revision:1,internalStatus:'preparing'});
+  assert.equal((await processRemote('remote_company',{reference:preserved.id,status:'done'},'kept_event','webhook')).updated,true);
+  let order=(await preserved.get()).data();
+  assert.equal(order.status,'delivered');
+  assert.equal(order.internalStatus,'preparing','the store internal status is preserved, never overwritten by the carrier');
+  assert.equal(order.completionSource,'carrier');
+  const plain=db.doc('orders/remote_internal_absent');
+  await plain.set({status:'dispatched',dispatchState:'sent',companyId:'remote_company',revision:1});
+  assert.equal((await processRemote('remote_company',{reference:plain.id,status:'shipping'},'absent_event','webhook')).updated,true);
+  order=(await plain.get()).data();
+  assert.equal(order.status,'inTransit');
+  assert.equal(Object.hasOwn(order,'internalStatus'),false,'no internal status is fabricated for a legacy carrier record');
+});
