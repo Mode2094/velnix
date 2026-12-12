@@ -9,6 +9,7 @@ import 'package:velnix/live/directory_panel.dart';
 import 'package:velnix/live/gateway.dart';
 import 'package:velnix/live/live_app.dart';
 import 'package:velnix/live/live_settings.dart';
+import 'package:velnix/models/entities.dart';
 
 Widget presentationApp(Widget child, {double scale = 1}) => MaterialApp(
   debugShowCheckedModeBanner: false,
@@ -276,13 +277,32 @@ void main() {
               : [],
         });
         VelnixGateway.instance = VelnixGateway.forTesting((name, _) async {
+          // The visual mock keeps the INTERNAL facet to the internal vocabulary
+          // (6 × 12); the three carrier keys are a zero-count legacy shape. A
+          // scope card sums every key it is handed, so a non-zero carrier key
+          // here would be a real order in the internal list too — see the
+          // dedicated count-vs-list coverage in dashboard_cards_test.
+          final internalNames = {
+            for (final s in internalChangeableStatuses) s.name,
+          };
           if (name == 'dashboardStats') {
             return {
               'counters': {
                 for (final bucket in ['all', 'delivery', 'internal'])
                   bucket: {
                     for (final status in statusLabels.keys)
-                      status: {'count': 12, 'amountMinor': 12345},
+                      status: {
+                        'count':
+                            bucket == 'internal' &&
+                                !internalNames.contains(status)
+                            ? 0
+                            : 12,
+                        'amountMinor':
+                            bucket == 'internal' &&
+                                !internalNames.contains(status)
+                            ? 0
+                            : 12345,
+                      },
                   },
               },
               'partial': false,
