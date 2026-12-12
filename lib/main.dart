@@ -116,7 +116,16 @@ Future<void> main() async {
     // requests went out with a placeholder token and were rejected. Web stays
     // lazy so the login screen does not pay for reCAPTCHA up front.
     if (!kIsWeb) {
-      await AppCheckGate.wait();
+      // Best-effort install: the provider must be in place before the first
+      // protected request. If activation fails here we do NOT abort the launch —
+      // the gateway retries a fresh activation before every callable, so the app
+      // opens on the login screen and recovers instead of dying at boot.
+      try {
+        await AppCheckGate.wait();
+      } catch (_) {
+        // Swallowed on purpose: AppCheckGate keeps the failure uncached, so the
+        // next protected call retries activation.
+      }
     }
     // A dedicated Print Manager window is requested by `?velnixPrint=<batchId>`.
     // It must boot Firebase/Auth exactly like the main app (it shares the browser
