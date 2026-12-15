@@ -4082,7 +4082,7 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
                           tooltip: 'إجراءات أخرى',
                           onSelected: (value) {
                             if (value == 'resolve') {
-                              _resolveDispatch();
+                              _resolveDispatch(o);
                             } else if (value == 'deletion_confirm') {
                               _reportCarrierDeletion('confirm');
                             } else if (value == 'deletion_review') {
@@ -4482,9 +4482,14 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
     ),
   );
 
-  Future<void> _resolveDispatch() async {
+  Future<void> _resolveDispatch(Map<String, dynamic> order) async {
     final reason = TextEditingController(), tracking = TextEditingController();
     String outcome = 'not_created';
+    // A Click-linked order is verified against Click itself by reference, so a
+    // tracking number is not required (Click returns none). Any other carrier
+    // still needs one.
+    final linkedToClick =
+        (order['clickOrderRef']?.toString().trim().isNotEmpty ?? false);
     try {
       final decision = await showDialog<Map<String, String>>(
         context: context,
@@ -4497,8 +4502,12 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text(
-                      'تحقق فعلياً من حساب شركة التوصيل قبل القرار. لا تعِد إرسال الشحنة تلقائياً.',
+                    Text(
+                      linkedToClick
+                          ? 'سيتحقق النظام مباشرة من Click بمرجع الشحنة قبل تسجيل القرار. '
+                                '«لم تُنشأ شحنة» لا تُقبل إلا إذا نفى Click وجود الشحنة فعلاً، '
+                                'ولن تُرسل الشحنة تلقائياً.'
+                          : 'تحقق فعلياً من حساب شركة التوصيل قبل القرار. لا تعِد إرسال الشحنة تلقائياً.',
                     ),
                     DropdownButtonFormField<String>(
                       initialValue: outcome,
@@ -4519,7 +4528,7 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
                       onChanged: (value) =>
                           setDialog(() => outcome = value ?? 'not_created'),
                     ),
-                    if (outcome == 'shipment_exists')
+                    if (outcome == 'shipment_exists' && !linkedToClick)
                       TextField(
                         controller: tracking,
                         decoration: const InputDecoration(
@@ -4559,6 +4568,7 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
       if (decision != null) {
         if ((decision['reason'] ?? '').length < 10 ||
             (decision['outcome'] == 'shipment_exists' &&
+                !linkedToClick &&
                 (decision['trackingNumber'] ?? '').isEmpty)) {
           if (mounted) {
             showError(

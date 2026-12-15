@@ -19,6 +19,7 @@ const {deletionStateFor,carrierSnapshot,shouldRecordReview}=require('./carrier_d
 const {providerFor,requireOperationalProvider}=require('./providers');
 const {CLICK_PROVIDER,readClickOrder,sendClickOrder,clickClientSerial}=require('./click_delivery');
 const {parseClickOrderResponse,classifyGetOrderFailure,resolveClickStatusTransition,nextClickSyncDecision}=require('./click_response');
+const {evaluateClickResolveDecision}=require('./click_resolve');
 const {shippingStatus,isApiConfirmed,acceptanceStateForShipping}=require('./shipping_status');
 const {directoryPage}=require('./directory');
 const {aggregateGroups}=require('./aggregations');
@@ -1195,6 +1196,10 @@ async function dispatchOrder(ref,user){
       : null;
     persistedClickRef=preRef;
     tx.update(ref,{dispatchState:'sending',dispatchLockId:lockId,dispatchLockUntil:Timestamp.fromMillis(Date.now()+90000),
+      // Recorded once, before the carrier call, so a later human review can prove
+      // how long ago the attempt was made (used by the Click not-found settle
+      // window). Never used to retry anything.
+      dispatchAttemptedAt:FieldValue.serverTimestamp(),
       // Schedule a verification pass shortly after the lock expires so the
       // scheduler can recover an interrupted send even if this instance dies.
       nextClickSyncAt:Timestamp.fromMillis(Date.now()+95000),
@@ -1336,7 +1341,12 @@ exports.sendOrderToDelivery=callable(async req=>{
 
 
 // Audited recovery for uncertain vendor requests: never silently resend.
-// General manager must confirm the external shipment outcome first.
+// General manager must confirm the external shipment outcome first. For a Click
+// order the confirmation is NOT free text: a read-only getorder for the exact
+// merchant reference must prove the outcome (no shipment -> not_created is
+// allowed; a shipment -> only shipment_exists is allowed). A note alone can
+// never re-open an order for a resend, because that could create a second
+// shipment.
 exports.resolveDispatchException=callable(async req=>{
   const user=await requireAuth(req);
   if(user.role!=='generalManager')fail('permission-denied','المراجعة الاستثنائية للمدير العام فقط');
@@ -1345,22 +1355,81 @@ exports.resolveDispatchException=callable(async req=>{
   if(!['shipment_exists','not_created'].includes(outcome))fail('invalid-argument','نتيجة غير صالحة');
   const reason=str(req.data?.reason,400);
   if(reason.length<10)fail('invalid-argument','اكتب مرجع التحقق من الشركة أو سبب القرار (10 أحرف على الأقل)');
-  const tracking=outcome==='shipment_exists'?str(req.data?.trackingNumber,120):null;
+  // Read the current document and its company to learn whether this order needs
+  // Click evidence before the decision may re-open it for a resend.
+  const pre=await ref.get();
+  if(!pre.exists)fail('not-found','الطلب غير موجود');
+  const preOrder=pre.data();
+  if(!canResolveDispatch(preOrder))fail('failed-precondition','الطلب لا يحتاج هذه المراجعة');
+  const companySnap=preOrder.companyId?await db.doc('companies/'+preOrder.companyId).get():null;
+  const company=companySnap&&companySnap.exists?companySnap.data():null;
+  const isClickOrder=company?.provider===CLICK_PROVIDER;
+  let tracking=null;
+  if(outcome==='shipment_exists'){
+    const rawTracking=req.data?.trackingNumber;
+    // Click returns no tracking number, so for a Click order the tracking value
+    // is optional and only recorded when the operator supplies it. For a
+    // non-Click carrier it stays required, exactly as before.
+    tracking=isClickOrder
+      ?(typeof rawTracking==='string'&&rawTracking.trim()?rawTracking.trim().slice(0,120):null)
+      :str(rawTracking,120);
+  }
+  // The Click evidence gate. Nothing is written when the read cannot prove the
+  // claimed outcome: the order stays in needs_review with its lock/lock-state
+  // intact, so no resend is possible.
+  let clickDecision=null;
+  let clickEvidence=null;
+  if(isClickOrder){
+    const ref25=typeof preOrder.clickOrderRef==='string'?preOrder.clickOrderRef.trim():'';
+    if(!ref25||ref25.length>25)fail('failed-precondition','لا يوجد مرجع Click مرتبط بالطلب؛ اربط الشحنة من البوابة قبل القرار');
+    const read=await verifyClickOrderRead({...company,id:preOrder.companyId},{clickOrderRef:ref25},{timeoutMs:8000});
+    const attemptAtMs=preOrder.dispatchAttemptedAt?.toMillis?.()
+      ??preOrder.sentAt?.toMillis?.()
+      ??preOrder.updatedAt?.toMillis?.()
+      ??null;
+    clickDecision=evaluateClickResolveDecision({outcome,read,attemptAtMs});
+    if(!clickDecision.allow)fail('failed-precondition',clickDecision.message);
+    clickEvidence=clickDecision.evidence;
+    logger.info('click dispatch review verified',{id:ref.id,outcome,evidence:clickDecision.code,httpStatus:read.httpStatus||null});
+  }
   await db.runTransaction(async tx=>{
     await currentActor(tx,user);
     const doc=await tx.get(ref),o=doc.data();
     if(!o)fail('not-found','الطلب غير موجود');
     if(!canResolveDispatch(o))fail('failed-precondition','الطلب لا يحتاج هذه المراجعة');
-    const change=outcome==='shipment_exists'?{internalStatus:internalStatusOf(o),deliveryAccepted:true,trackingNumber:tracking,dispatchState:'sent',nextPollAt:Timestamp.now(),sentAt:FieldValue.serverTimestamp(),
-      clickAcceptanceState:acceptanceStateForShipping(o.shippingStatus),clickSyncState:'ok',clickSyncUnverified:FieldValue.delete(),clickSyncFailureReason:FieldValue.delete(),clickSyncVendorMessage:FieldValue.delete(),dispatchReviewReason:FieldValue.delete()}
-      :{dispatchState:'idle',trackingNumber:null,clickSyncState:FieldValue.delete(),dispatchReviewReason:FieldValue.delete(),nextClickSyncAt:null};
+    let change;
+    if(outcome==='shipment_exists'){
+      // For a Click order the carrier state comes from the verified read, never
+      // from the operator's text: the read proved Click holds the shipment.
+      const p=clickDecision?.parsed||null;
+      change={internalStatus:internalStatusOf(o),deliveryAccepted:true,
+        trackingNumber:tracking||o.trackingNumber||null,dispatchState:'sent',nextPollAt:Timestamp.now(),sentAt:o.sentAt||FieldValue.serverTimestamp(),
+        clickAcceptanceState:acceptanceStateForShipping(p?p.shippingStatus:o.shippingStatus),
+        clickSyncState:'ok',clickSyncFailures:0,clickSyncHttpStatus:FieldValue.delete(),clickSyncUnverified:FieldValue.delete(),clickSyncFailureReason:FieldValue.delete(),clickSyncVendorMessage:FieldValue.delete(),dispatchReviewReason:FieldValue.delete(),
+        // Keep following the shipment afterwards: a confirmed shipment must not
+        // freeze the carrier card. Terminal states stop the sweep, as elsewhere.
+        nextClickSyncAt:p?(['delivered','cancelled'].includes(p.shippingStatus)?null:Timestamp.fromMillis(Date.now()+CLICK_SYNC_INTERVAL_MS)):(o.nextClickSyncAt??null),
+        ...(p?{shippingStatus:p.shippingStatus,shippingStatusSource:'click_api',
+          shippingStatusUpdatedAt:p.statusDateMs!==null?Timestamp.fromMillis(p.statusDateMs):FieldValue.serverTimestamp(),
+          clickStatusRaw:p.rawStatus,clickStatusDate:p.statusDate,clickStatusDateMs:p.statusDateMs,clickStatusNote:p.note,clickAmounts:p.amounts,
+          clickStatusVerified:isApiConfirmed(p.shippingStatus)}:{})};
+    }else{
+      // Proven no shipment: re-open the order, clear every verification marker
+      // and drop the "shipment accepted" flag so nothing claims a shipment
+      // exists. The resend itself stays a separate, deliberate action.
+      change={dispatchState:'idle',deliveryAccepted:false,trackingNumber:null,
+        clickSyncState:FieldValue.delete(),clickSyncFailures:FieldValue.delete(),clickSyncHttpStatus:FieldValue.delete(),
+        clickSyncUnverified:FieldValue.delete(),clickSyncFailureReason:FieldValue.delete(),clickSyncVendorMessage:FieldValue.delete(),
+        dispatchReviewReason:FieldValue.delete(),nextClickSyncAt:null};
+    }
     tx.update(ref,{...change,
       ...buildSearchFields({...o,...change}),
       revision:FieldValue.increment(1),dispatchLockId:FieldValue.delete(),dispatchLockUntil:FieldValue.delete(),syncError:null,updatedAt:FieldValue.serverTimestamp()});
-    await addEvent(ref.id,'dispatch_exception_resolved',user,{outcome,trackingNumber:tracking,reason},tx);
-    await audit('order.dispatch_exception_resolved',user,ref.id,{outcome,trackingNumber:tracking,reason},tx);
+    const evidence=clickDecision?.code||'operator_note';
+    await addEvent(ref.id,'dispatch_exception_resolved',user,{outcome,trackingNumber:tracking,reason,evidence,evidenceNote:clickEvidence||null},tx);
+    await audit('order.dispatch_exception_resolved',user,ref.id,{outcome,trackingNumber:tracking,reason,evidence},tx);
   });
-  return {ok:true};
+  return {ok:true,evidence:clickDecision?.code||'operator_note'};
 });
 
 // Links an existing Click shipment to its Velnix order without ever creating a

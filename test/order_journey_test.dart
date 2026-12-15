@@ -206,6 +206,52 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a Click-linked review never asks for a tracking number', (
+    tester,
+  ) async {
+    Map<String, dynamic> current() => {
+      ...order(
+        status: 'ready',
+        companyId: 'click_delivery_1603',
+        dispatchState: 'needs_review',
+      ),
+      'clickOrderRef': 'VNX-000042',
+    };
+    Map<String, dynamic>? captured;
+    VelnixGateway.instance = VelnixGateway.forTesting((name, data) async {
+      if (name == 'getOrder') {
+        return {'order': current(), 'events': <dynamic>[]};
+      }
+      if (name == 'resolveDispatchException') {
+        captured = data;
+        return <String, dynamic>{};
+      }
+      throw StateError(name);
+    });
+    await tester.pumpWidget(
+      app(LiveOrderJourney(orderId: 'journey_order', policy: gm())),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('التحقق من نتيجة الإرسال'));
+    await tester.pumpAndSettle();
+    // The Click evidence gate is explained, and no tracking number is requested
+    // because Click verifies the shipment by merchant reference.
+    expect(find.textContaining('يتحقق النظام مباشرة من Click'), findsOneWidget);
+    await tester.tap(find.text('ربط البوليصة الموجودة'));
+    await tester.pumpAndSettle();
+    expect(find.text('رقم البوليصة'), findsNothing);
+    await tester.enterText(
+      find.byType(TextField),
+      'تحققت من بوابة Click بالمرجع نفسه',
+    );
+    await tester.tap(find.text('تأكيد'));
+    await tester.pumpAndSettle();
+    expect(captured, isNotNull);
+    expect(captured!['outcome'], 'shipment_exists');
+    expect(captured!['trackingNumber'], isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a non-admin never sees the advanced verification entry', (
     tester,
   ) async {

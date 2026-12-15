@@ -31,6 +31,13 @@ test('uncertain dispatch has audited manager-only recovery',()=>{
   assert.match(section,/canResolveDispatch\(o\)/);
   assert.match(section,/order\.dispatch_exception_resolved/);
   assert.match(section,/trackingNumber/);
+  // A Click decision is evidence-gated: a free-text note alone can never
+  // re-open the order for a resend. The gate requires a read-only getorder
+  // verdict, and the decision never calls setorder.
+  assert.match(section,/evaluateClickResolveDecision/);
+  assert.match(section,/verifyClickOrderRead/);
+  assert.doesNotMatch(section,/sendClickOrder\(/);
+  assert.doesNotMatch(section,/createDeliveryShipment\(/);
 });
 test('archiving does not stop incoming updates for previously sent shipments',()=>{
   const webhook=src.slice(src.indexOf('exports.deliveryWebhook='),src.indexOf('exports.reconcileDeliveryStatuses='));

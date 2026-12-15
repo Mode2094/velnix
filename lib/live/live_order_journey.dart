@@ -436,8 +436,15 @@ class _LiveOrderJourneyState extends State<LiveOrderJourney> {
                     await Navigator.push(
                       context,
                       MaterialPageRoute<void>(
-                        builder: (_) =>
-                            _DispatchReviewSheet(orderId: widget.orderId),
+                        builder: (_) => _DispatchReviewSheet(
+                          orderId: widget.orderId,
+                          clickLinked:
+                              (o['clickOrderRef']
+                                  ?.toString()
+                                  .trim()
+                                  .isNotEmpty ??
+                              false),
+                        ),
                       ),
                     );
                     reload();
@@ -846,8 +853,17 @@ class _JourneyPlan {
 /// Reuses the existing resolveDispatchException / reconcileClickShipment flow
 /// so an ambiguous dispatch is only ever reconciled, never blindly resent.
 class _DispatchReviewSheet extends StatefulWidget {
-  const _DispatchReviewSheet({required this.orderId});
+  const _DispatchReviewSheet({
+    required this.orderId,
+    required this.clickLinked,
+  });
   final String orderId;
+
+  /// A Click-linked order is verified against Click itself by merchant
+  /// reference, so no tracking number is asked for and the decision is only
+  /// accepted when Click confirms it. Any other carrier still needs a tracking
+  /// number on «shipment exists».
+  final bool clickLinked;
   @override
   State<_DispatchReviewSheet> createState() => _DispatchReviewSheetState();
 }
@@ -865,11 +881,13 @@ class _DispatchReviewSheetState extends State<_DispatchReviewSheet> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const VFeedbackPanel(
+                VFeedbackPanel(
                   title: 'تحقق من بوابة شركة التوصيل فقط',
-                  message:
-                      'افتح بوابة شركة التوصيل. إن كانت الشحنة موجودة اربط رقم بوليصة؛ '
-                      'وإن ثبت أنها لم تُنشأ فأكّد ذلك لإعادة تهيئة المحاولة. لا تُعِد الإرسال من هنا.',
+                  message: widget.clickLinked
+                      ? 'سيتحقق النظام مباشرة من Click بمرجع الشحنة (كود التاجر) قبل تسجيل القرار. '
+                            '«تأكيد عدم إنشاء الشحنة» لا يُقبل إلا إذا نفى Click وجود الشحنة فعلاً. لا تُعِد الإرسال من هنا.'
+                      : 'افتح بوابة شركة التوصيل. إن كانت الشحنة موجودة اربط رقم بوليصة؛ '
+                            'وإن ثبت أنها لم تُنشأ فأكّد ذلك لإعادة تهيئة المحاولة. لا تُعِد الإرسال من هنا.',
                   icon: Icons.warning_amber_outlined,
                 ),
                 const SizedBox(height: 12),
@@ -911,7 +929,7 @@ class _DispatchReviewSheetState extends State<_DispatchReviewSheet> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (outcome == 'shipment_exists')
+            if (outcome == 'shipment_exists' && !widget.clickLinked)
               TextField(
                 controller: tracking,
                 decoration: const InputDecoration(labelText: 'رقم البوليصة'),
@@ -942,7 +960,9 @@ class _DispatchReviewSheetState extends State<_DispatchReviewSheet> {
       if (mounted) showError(context, 'اكتب سبباً من 10 أحرف على الأقل');
       return;
     }
-    if (outcome == 'shipment_exists' && tracking.text.trim().isEmpty) {
+    if (outcome == 'shipment_exists' &&
+        !widget.clickLinked &&
+        tracking.text.trim().isEmpty) {
       if (mounted) showError(context, 'أدخل رقم البوليصة');
       return;
     }
@@ -952,7 +972,7 @@ class _DispatchReviewSheetState extends State<_DispatchReviewSheet> {
         widget.orderId,
         outcome: outcome,
         reason: reason.text.trim(),
-        trackingNumber: outcome == 'shipment_exists'
+        trackingNumber: outcome == 'shipment_exists' && !widget.clickLinked
             ? tracking.text.trim()
             : null,
       );
