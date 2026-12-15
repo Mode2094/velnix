@@ -173,6 +173,11 @@ String eventLabel(dynamic action, [dynamic details]) {
       details['companyId'] == null) {
     return 'إزالة إسناد شركة التوصيل';
   }
+  if (action?.toString() == 'click_sync_failed' &&
+      details is Map &&
+      details['reason'] == 'click_not_found') {
+    return 'مزامنة Click: لا يوجد شحنة بهذا المرجع';
+  }
   return eventLabels[action?.toString()] ?? 'تحديث الطلب';
 }
 
@@ -180,6 +185,26 @@ String syncSourceLabel(dynamic source) => switch (source) {
   'webhook' => 'تحديث من شركة التوصيل',
   'poll' => 'مزامنة آلية',
   _ => 'تحديث حالة الشحنة',
+};
+
+/// Arabic meaning for a Click/getorder sync failure reason. The stored reason is
+/// a stable machine code; this turns it into a plain-language cause so an audit
+/// entry never shows a bare code like `http_400` on its own.
+String syncReasonLabel(dynamic reason) => switch (reason?.toString()) {
+  'click_not_found' => 'لا يوجد شحنة بهذا المرجع لدى Click',
+  'click_auth' => 'بيانات اعتماد Click مرفوضة',
+  'click_rejected' => 'رفض Click طلب القراءة',
+  'click_unknown_status' => 'حالة غير معروفة من Click',
+  'click_unavailable' => 'تعذّر مؤقتًا الوصول إلى Click',
+  'auth_failed' => 'بيانات اعتماد Click مرفوضة',
+  'lookup_rejected' => 'رفض Click طلب القراءة',
+  'unknown_status' => 'حالة غير معروفة من Click',
+  'transient' => 'تعذّر مؤقتًا الوصول إلى Click',
+  'timeout' => 'انتهت مهلة الاتصال بـClick',
+  'transport_error' => 'خطأ اتصال بـClick',
+  'invalid_click_order_ref' => 'مرجع الشحنة غير صالح',
+  'invalid_click_user_id' => 'معرّف مستخدم Click غير مضبوط',
+  _ => reason?.toString() ?? '',
 };
 
 /// Arabic label for a known event-detail key, falling back to the raw key.
@@ -198,6 +223,8 @@ String eventDetailLabel(dynamic key) => switch (key?.toString()) {
   'clickOrderId' => 'رقم شحنة Click',
   'clickOrderRef' => 'مرجع الشحنة',
   'completionSource' => 'مصدر الإكمال',
+  'httpStatus' => 'رمز استجابة Click',
+  'attempts' => 'عدد المحاولات',
   _ => key?.toString() ?? '',
 };
 
@@ -209,6 +236,7 @@ String eventDetailValue(dynamic key, dynamic value) {
     return statusLabels[v] ?? v;
   }
   if (k == 'source') return syncSourceLabel(v);
+  if (k == 'reason') return syncReasonLabel(v);
   if (k == 'outcome') {
     return v == 'shipment_exists'
         ? 'الشحنة موجودة'

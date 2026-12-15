@@ -736,9 +736,11 @@ bool _safeServerMessage(String? message) {
   final m = message?.trim() ?? '';
   if (m.isEmpty) return false;
   // Require Arabic script and reject anything that looks like a raw SDK string
-  // (latin identifiers, stack frames, bracketed codes).
+  // (latin identifiers, stack frames, bracketed codes). The product's own
+  // Arabic guidance legitimately names the carrier "Click", so that single
+  // approved brand token is removed before the latin-diagnostic check.
   if (!RegExp(r'[\u0600-\u06FF]').hasMatch(m)) return false;
-  if (RegExp(r'[A-Za-z]{3,}').hasMatch(m)) return false;
+  if (RegExp(r'[A-Za-z]{3,}').hasMatch(m.replaceAll('Click', ''))) return false;
   return true;
 }
 

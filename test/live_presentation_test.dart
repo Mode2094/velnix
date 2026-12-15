@@ -127,6 +127,36 @@ void main() {
       expect(eventLabel('company_unassigned'), 'إزالة إسناد شركة التوصيل');
     },
   );
+  test(
+    'a Click not-found sync message reaches the user while raw SDK text stays hidden',
+    () {
+      const notFound =
+          'لم يعد Click يجد شحنة بهذا المرجع (كود التاجر)؛ تحقّق من بوابة Click، ولا تُعِد الإرسال.';
+      final shown = callableErrorMessage('unavailable', notFound);
+      expect(shown, contains('يجد شحنة بهذا المرجع'));
+      expect(shown, contains('Click'));
+      // A raw transport/SDK diagnostic is still replaced by safe Arabic.
+      final hidden = callableErrorMessage(
+        'unavailable',
+        'DEADLINE_EXCEEDED retry later',
+      );
+      expect(hidden, isNot(contains('DEADLINE_EXCEEDED')));
+      expect(hidden, contains('تعذر'));
+    },
+  );
+  test('the audit trail names the Click sync cause instead of a bare code', () {
+    expect(syncReasonLabel('click_not_found'), contains('لا يوجد شحنة'));
+    expect(
+      eventDetailValue('reason', 'click_not_found'),
+      syncReasonLabel('click_not_found'),
+    );
+    expect(eventDetailLabel('httpStatus'), 'رمز استجابة Click');
+    expect(eventDetailLabel('attempts'), 'عدد المحاولات');
+    expect(
+      eventLabel('click_sync_failed', {'reason': 'click_not_found'}),
+      contains('لا يوجد شحنة بهذا المرجع'),
+    );
+  });
 
   for (final width in [320.0, 390.0, 768.0]) {
     for (final scale in [1.0, 2.0]) {

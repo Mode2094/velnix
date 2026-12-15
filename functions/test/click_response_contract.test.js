@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {ARABIC_INVALID_USER,ENGLISH_UNAUTHORIZED,classifyClickResponse,isInvalidCredentials,authFailureReason,CLICK_STATUS_LABELS,CLIENT_SHIPPING_VOCABULARY,PORTAL_STATUS_VOCABULARY,parseClickOrderResponse}=require('../src/click_response');
+const {ARABIC_INVALID_USER,ENGLISH_UNAUTHORIZED,CLICK_NOT_FOUND_MESSAGE,classifyClickResponse,isInvalidCredentials,authFailureReason,CLICK_STATUS_LABELS,CLIENT_SHIPPING_VOCABULARY,PORTAL_STATUS_VOCABULARY,parseClickOrderResponse,classifyGetOrderFailure,nextClickSyncDecision,CLICK_SYNC_MAX_NOT_FOUND}=require('../src/click_response');
 const samples=require('./fixtures/click_response_samples');
 
 test('the confirmed invalid-credentials envelope is recognised as an auth rejection',()=>{
@@ -187,4 +187,53 @@ test('an invalid or missing Status_Date does not get invented; amounts accept on
   const parsed=parseClickOrderResponse({result:{Stat_App_Nm:'قيد انتظار الموافقة',Status_Date:'not-a-date',Ord_Amt_Duo:'0',Ord_Ship_Discount:null,Ord_Will_Pay_Amt:1}});
   assert.equal(parsed.ok,true);assert.equal(parsed.statusDate,null);assert.equal(parsed.statusDateMs,null);
   assert.deepEqual(parsed.amounts,{orderAmountDuo:null,shippingDiscount:null,willPay:1});
+});
+
+/*
+ * getorder failure classification and the bounded retry policy. Confirmed live
+ * against https://admin.clickdelivery.org/Client on 2026-12-15:
+ *   - a merchant code Click cannot resolve -> HTTP 400 {"error":"لا يوجد بيانات لهذا الكود"}
+ *   - wrong/absent credentials             -> HTTP 401 {"error":{"Message":"بيانات مستخدم غير صحيحة"}}
+ *   - a transient outage                    -> HTTP 500 / 408 / 429 / timeout
+ * The 400 not-found must never be reported as a connection drop, and it must be
+ * told apart from a generic rejection and from an authentication failure.
+ */
+test('a 400 carrying the confirmed not-found envelope is a deterministic not-found, never a drop',()=>{
+  const notFound={error:CLICK_NOT_FOUND_MESSAGE};
+  const r=classifyGetOrderFailure(400,notFound);
+  assert.equal(r.kind,'not_found');
+  assert.equal(r.retryable,false);
+  assert.equal(r.reason,'click_not_found');
+  assert.equal(r.message,CLICK_NOT_FOUND_MESSAGE);
+  assert.equal(classifyGetOrderFailure(404,notFound).kind,'not_found','the same envelope on a 404 is still a not-found');
+  assert.notEqual(classifyGetOrderFailure(400,notFound).kind,'transient');
+});
+
+test('a 400 with any other body stays a generic rejection, not a not-found and not a drop',()=>{
+  assert.equal(classifyGetOrderFailure(400,{error:{Message:"The cast to value type 'System.Int64' failed"}}).kind,'rejected');
+  assert.equal(classifyGetOrderFailure(400,{error:{Message:"The cast to value type 'System.Int64' failed"}}).reason,'http_400');
+  assert.equal(classifyGetOrderFailure(400,{error:'رسالة أخرى غير معروفة'}).kind,'rejected','an unknown bare string is not assumed to be not-found');
+  assert.equal(classifyGetOrderFailure(400,{}).kind,'rejected');
+  assert.equal(classifyGetOrderFailure(400,'<html>').message,null,'no message is invented for an unrecognised body');
+});
+
+test('401/403 are auth failures; 408/425/429/5xx are transient',()=>{
+  assert.equal(classifyGetOrderFailure(401,{error:{Message:ARABIC_INVALID_USER}}).kind,'auth');
+  assert.equal(classifyGetOrderFailure(401,{}).kind,'auth');
+  assert.equal(classifyGetOrderFailure(403,{}).kind,'auth');
+  for(const status of [408,425,429,500,502,503])assert.equal(classifyGetOrderFailure(status,{}).kind,'transient',String(status));
+});
+
+test('only transient failures are retried; not-found and auth stop the sweep immediately',()=>{
+  const auth=nextClickSyncDecision({failures:0,kind:'auth'});
+  assert.deepEqual({stop:auth.stop,state:auth.state,reason:auth.reason},{stop:true,state:'manual_review',reason:'auth_failed'});
+  const nf=nextClickSyncDecision({failures:0,kind:'not_found',previouslyConfirmed:true});
+  assert.deepEqual({stop:nf.stop,state:nf.state,reason:nf.reason},{stop:true,state:'manual_review',reason:'click_not_found'});
+  const first=nextClickSyncDecision({failures:0,kind:'not_found',previouslyConfirmed:false});
+  assert.equal(first.stop,false);assert.equal(first.state,'retrying','a never-confirmed reference gets one confirmation read');
+  const second=nextClickSyncDecision({failures:1,kind:'not_found',previouslyConfirmed:false});
+  assert.equal(second.stop,true);assert.equal(second.state,'manual_review');
+  assert.equal(CLICK_SYNC_MAX_NOT_FOUND,2);
+  assert.equal(nextClickSyncDecision({failures:0,kind:'transient'}).stop,false,'a transient outage does not stop on the first attempt');
+  assert.equal(nextClickSyncDecision({failures:7,kind:'transient'}).stop,true);
 });

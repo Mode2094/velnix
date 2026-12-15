@@ -40,6 +40,12 @@ function publicOrder(d) {
     // field distinguishes «بانتظار اعتماد Click» from «تم اعتمادها».
     clickAcceptanceState:o.clickAcceptanceState||null,clickSyncState:o.clickSyncState||null,
     clickSyncHttpStatus:Number.isInteger(o.clickSyncHttpStatus)?o.clickSyncHttpStatus:null,
+    // Structured cause of the last failed Click read (e.g. click_not_found),
+    // the capped provider envelope text, and whether the stored carrier state
+    // is the last confirmed one that could not be refreshed. Display only.
+    clickSyncFailureReason:typeof o.clickSyncFailureReason==='string'?o.clickSyncFailureReason:null,
+    clickSyncVendorMessage:typeof o.clickSyncVendorMessage==='string'?o.clickSyncVendorMessage:null,
+    clickSyncUnverified:o.clickSyncUnverified===true,
     dispatchReviewReason:o.dispatchReviewReason||null,carrierAttention:carrierAttention(o,internal),
     // Carrier-deletion monitoring (control view). A snapshot of the carrier facts
     // kept at detection time; null when the order was never flagged. Display only

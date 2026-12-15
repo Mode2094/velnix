@@ -36,6 +36,13 @@ const ARABIC_INVALID_USER = 'بيانات مستخدم غير صحيحة';
 // Confirmed 2026-10-18: returned when the `Authorization: client` gate is
 // missing or altered, before any credential evaluation.
 const ENGLISH_UNAUTHORIZED = 'Unauthorized';
+// Confirmed live 2026-12-15 against https://admin.clickdelivery.org/Client:
+// a getorder read for a merchant code Click cannot resolve answers
+// HTTP 400 with this bare-string envelope. It is a deterministic *business*
+// answer (Click holds no shipment for this reference) — neither an auth failure
+// nor a transport outage. The same request always gets the same answer, so it
+// is never retried automatically.
+const CLICK_NOT_FOUND_MESSAGE = 'لا يوجد بيانات لهذا الكود';
 
 /** The provider's only confirmed application-level error envelope. */
 function applicationError(json) {
@@ -234,17 +241,24 @@ function resolveClickStatusTransition({currentSource, currentStatus, currentMs, 
 }
 
 /*
- * Classifies a failed getorder read without claiming what Click meant. A 400 is
- * a deterministic request rejection for this payload, NOT evidence that the
- * shipment was deleted and NOT a network outage. The distinction drives the
- * bounded retry policy: deterministic failures stop quickly, transient ones
- * back off and stop after the cap.
+ * Classifies a failed getorder read without claiming what Click meant. The
+ * observed outcomes, all confirmed live:
+ *   - HTTP 401/403 + a credentials envelope  -> auth failure (no read happened);
+ *   - HTTP 400/404 + the bare not-found envelope "لا يوجد بيانات لهذا الكود"
+ *     -> NOT FOUND: Click holds no shipment for this code. Deterministic;
+ *   - other HTTP 400/404/409/422            -> a request/application rejection;
+ *   - HTTP 408/425/429 or >=500             -> transient outage.
+ * Only the transient class may be retried. A 400 is never treated as a network
+ * drop, and a not-found is never treated as a generic rejection.
  */
 function classifyGetOrderFailure(status, json) {
   const app = applicationError(json);
-  const bare = json && typeof json === 'object' && typeof json.error === 'string' && json.error.trim() ? json.error.trim() : null;
+  const bare = json && typeof json === 'object' && !Array.isArray(json) && typeof json.error === 'string' && json.error.trim() ? json.error.trim() : null;
   const message = (app && app.Message) || bare || null;
-  if (status === 401) return {kind: 'auth', retryable: false, reason: 'http_401', message};
+  if (status === 401 || status === 403) return {kind: 'auth', retryable: false, reason: `http_${status}`, message};
+  if ((status === 400 || status === 404) && (bare === CLICK_NOT_FOUND_MESSAGE || (app && app.Message === CLICK_NOT_FOUND_MESSAGE))) {
+    return {kind: 'not_found', retryable: false, reason: 'click_not_found', message: CLICK_NOT_FOUND_MESSAGE};
+  }
   if (status === 400 || status === 404 || status === 409 || status === 422) {
     return {kind: 'rejected', retryable: false, reason: `http_${status}`, message};
   }
@@ -255,16 +269,24 @@ function classifyGetOrderFailure(status, json) {
 }
 
 // Bounded verification policy. `failures` is the count BEFORE this attempt.
-// Deterministic rejections are retried once (a provider hiccup is possible),
-// authentication failures stop immediately, and transient errors stop after
-// eight attempts. After the cap the order is handed to a human with a clear
-// reason and the automatic sweep is stopped (`nextClickSyncAt = null`).
+// Authentication failures and confirmed not-found answers stop immediately:
+// repeating the identical read cannot change either answer. A not-found on a
+// reference that was never API-confirmed before (`previouslyConfirmed === false`)
+// gets exactly one confirmation read in case a fresh creation has not settled
+// yet at Click. A request rejection gets one retry; a transient error backs off
+// and stops after eight attempts. After the cap the order is handed to a human
+// with a clear reason and the automatic sweep is stopped (`nextClickSyncAt=null`).
 const CLICK_SYNC_MAX_TRANSIENT = 8;
 const CLICK_SYNC_MAX_REJECTED = 2;
 const CLICK_SYNC_MAX_STATUS = 3;
-function nextClickSyncDecision({failures, kind}) {
+const CLICK_SYNC_MAX_NOT_FOUND = 2;
+function nextClickSyncDecision({failures, kind, previouslyConfirmed = true}) {
   const attempts = (Number.isSafeInteger(failures) ? failures : 0) + 1;
   if (kind === 'auth') return {attempts, stop: true, state: 'manual_review', reason: 'auth_failed'};
+  if (kind === 'not_found') {
+    const cap = previouslyConfirmed === false ? CLICK_SYNC_MAX_NOT_FOUND : 1;
+    return {attempts, stop: attempts >= cap, state: attempts >= cap ? 'manual_review' : 'retrying', reason: 'click_not_found'};
+  }
   if (kind === 'rejected') return {attempts, stop: attempts >= CLICK_SYNC_MAX_REJECTED, state: attempts >= CLICK_SYNC_MAX_REJECTED ? 'manual_review' : 'retrying', reason: 'lookup_rejected'};
   if (kind === 'status') return {attempts, stop: attempts >= CLICK_SYNC_MAX_STATUS, state: attempts >= CLICK_SYNC_MAX_STATUS ? 'manual_review' : 'retrying', reason: 'unknown_status'};
   return {attempts, stop: attempts >= CLICK_SYNC_MAX_TRANSIENT, state: attempts >= CLICK_SYNC_MAX_TRANSIENT ? 'manual_review' : 'retrying', reason: 'transient'};
@@ -306,6 +328,7 @@ function parseClickOrderResponse(json) {
 module.exports = {
   ARABIC_INVALID_USER,
   ENGLISH_UNAUTHORIZED,
+  CLICK_NOT_FOUND_MESSAGE,
   classifyClickResponse,
   isInvalidCredentials,
   authFailureReason,
@@ -319,5 +342,6 @@ module.exports = {
   nextClickSyncDecision,
   CLICK_SYNC_MAX_TRANSIENT,
   CLICK_SYNC_MAX_REJECTED,
+  CLICK_SYNC_MAX_NOT_FOUND,
   parseClickOrderResponse,
 };

@@ -2951,7 +2951,9 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
       return _StageSummary(
         stage: label,
         next: manualReview
-            ? 'مراجعة يدوية لنتيجة الإرسال'
+            ? (o['clickSyncFailureReason'] == 'click_not_found'
+                  ? 'Click لا يجد هذه الشحنة بمرجعها؛ راجع البوابة'
+                  : 'مراجعة يدوية لنتيجة الإرسال')
             : 'تحقق من نتيجة الإرسال',
       );
     }
@@ -4141,7 +4143,14 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
                   padding: const EdgeInsets.only(top: 10),
                   child: Text(
                     o['clickSyncState'] == 'manual_review'
-                        ? 'توقّف التحقق التلقائي بعد محاولات محدودة. راجع بوابة شركة التوصيل واربط الشحنة إن وُجدت؛ لا تُعِد الإرسال.'
+                        ? switch (o['clickSyncFailureReason']?.toString()) {
+                            'click_not_found' =>
+                              'Click لا يجد هذه الشحنة بهذا المرجع (كود التاجر)؛ قد تكون أُلغيت أو حُذفت من البوابة. راجع بوابة Click ولا تُعِد الإرسال.',
+                            'click_auth' =>
+                              'توقّف التحقق التلقائي: بيانات اعتماد Click غير مقبولة. راجع إعدادات الشركة؛ لا تُعِد الإرسال.',
+                            _ =>
+                              'توقّف التحقق التلقائي بعد محاولات محدودة. راجع بوابة شركة التوصيل واربط الشحنة إن وُجدت؛ لا تُعِد الإرسال.',
+                          }
                         : 'تمت محاولة إرسال الطلب، لكن لم يصل تأكيد نهائي. يجري التحقق من النتيجة، ولا يلزم إعادة الإرسال.',
                     style: const TextStyle(
                       color: VColors.danger,
@@ -4210,6 +4219,41 @@ class _LiveOrderDetailState extends State<LiveOrderDetail> {
                       verified: o['clickStatusVerified'] == true,
                       acceptance: o['clickAcceptanceState']?.toString(),
                     ),
+                    if (o['clickSyncUnverified'] == true) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: VColors.warning.withValues(alpha: .08),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: VColors.warning.withValues(alpha: .25),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.report_gmailerrorred_outlined,
+                              size: 18,
+                              color: VColors.warning,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'هذه آخر حالة مؤكدة من شركة التوصيل؛ تعذّر '
+                                'تحديثها في آخر محاولة. لم تتغيّر حالة الطلب '
+                                'الداخلية.',
+                                style: const TextStyle(
+                                  color: VColors.ink,
+                                  fontSize: 11.5,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (unknownClickStatus) ...[
                       const SizedBox(height: 8),
                       Container(
