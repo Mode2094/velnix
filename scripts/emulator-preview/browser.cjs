@@ -40,8 +40,9 @@ async function nav(p,kind){const label={home:'الرئيسية',orders:'الطل
 async function create(p,role){await nav(p,'create');await p.getByText('إضافة طلب جديد',{exact:true}).waitFor();
  const customer=`طلب اصطناعي ${role} ${stamp}`,amount={generalManager:'11.101',manager:'22.202',warehouse:'33.303',sales:'44.404',dataEntry:'55.505'}[role];
  // The quantity field was removed from the client form; the detailed address is
- // now optional. The electronic page is mandatory and is selected below.
- const fields={'اسم المستلم *':customer,'رقم الهاتف *':'0790000000','المنطقة *':'اختبار محلي','العنوان التفصيلي (اختياري)':'عنوان اصطناعي فقط','وصف محتويات الطلب *':'طرد اختبار دون شحن','المبلغ (دينار أردني) *':amount,'ملاحظات (اختياري)':'محاكيات فقط'};
+ // now REQUIRED on a new order so the Click shipment always carries a street.
+  // The electronic page is mandatory and is selected below.
+ const fields={'اسم المستلم *':customer,'رقم الهاتف *':'0790000000','المنطقة *':'اختبار محلي','العنوان التفصيلي *':'عنوان اصطناعي فقط','وصف محتويات الطلب *':'طرد اختبار دون شحن','المبلغ (دينار أردني) *':amount,'ملاحظات (اختياري)':'محاكيات فقط'};
  for(const [label,value] of Object.entries(fields)){const field=p.getByRole('textbox',{name:label,exact:true});await activate(p,field);await selectAll(p);await p.keyboard.insertText(value);await frame(p);}
  // Select the mandatory electronic page (seed provides 'صفحة الاختبار').
  const pageTrigger=p.getByRole('button',{name:'الصفحة الإلكترونية *'}).first();await activate(p,pageTrigger);
