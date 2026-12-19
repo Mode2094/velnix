@@ -1,0 +1,65 @@
+{
+  "audit": "Velnix final comprehensive QA",
+  "date": "2026-12-19",
+  "version": "0.7.1+30",
+  "main_commit": "9846badcd805932fd1ff83b7235679e941e52111",
+  "tag": "v0.7.1+30",
+  "fix_commits": {
+    "companies_status_cards_removed": "b06fa33",
+    "click_client_serial_and_unified_display_status": "da02513",
+    "dashboard_amount_facet_indexes": "2483277",
+    "orders_goldens_refreshed": "1176cc9",
+    "emulator_ui_qa_selectors": "dbc9661",
+    "release_version_bump": "9846bad"
+  },
+  "ci": {
+    "validate_run": "50503720244",
+    "jobs": {"android": "success", "flutter": "success", "firebase": "success", "emulator-ui": "success"},
+    "flutter_tests": "All tests passed",
+    "functions_unit": "264 pass / 0 fail",
+    "functions_emulator": "346 pass / 0 fail",
+    "emulator_ui": "88 PASS lines / 0 FAIL (21 scenarios)"
+  },
+  "web": {
+    "url": "https://velnix-6c1a2.web.app",
+    "live_version_json": "0.7.1+30",
+    "hosting_built_from_commit": "9846bad",
+    "verified_after_cache_and_sw_clear": true,
+    "console_errors": 0,
+    "failed_requests": 0
+  },
+  "android_release": {
+    "url": "https://github.com/velnix2026/velnix/releases/tag/v0.7.1%2B30",
+    "apk": {"name": "velnix-0.7.1+30.apk", "bytes": 81361116, "sha256": "a7df682caf24c2d9f625c24e70d3ee1782469f3659450c248604076ff9bb7e8e"},
+    "aab": {"name": "velnix-0.7.1+30.aab", "bytes": 73957852, "sha256": "146f2909ebc4023366a50debe0b8f8cb122819c66094d633da55aa230cef4433"},
+    "package": "com.mode2094.velnix",
+    "versionCode": 30,
+    "versionName": "0.7.1",
+    "signed": true,
+    "signer_sha256": "6e57f935d4c7417029452b2d48b2d07520e8945d2ec51c54b77bb03dfde21601",
+    "same_key_as_prior_release": "v0.7.1+29"
+  },
+  "live_checks": {
+    "dashboard_store_wide": {"orders": 485, "amount": "8752.000", "substates": "قيد انتظار الموافقة: 275، جديد: 181"},
+    "dashboard_internal": {"orders": 208, "amount": "3912.000", "substates": "جديد: 181، ملغي: 27"},
+    "dashboard_delivery": {"orders": 277, "amount": "4840.000", "substates": "قيد انتظار الموافقة: 275، في مخزن الشحن: 1"},
+    "store_wide_list_samples": [
+      {"order": "VNX-000485", "status": "جديد", "shipment": "لم تُرسل"},
+      {"order": "VNX-000484", "status": "قيد انتظار الموافقة (حالة الشركة الفعلية)", "shipment": "قيد انتظار الموافقة"}
+    ],
+    "companies_page": {"has_per_status_group": false, "management_actions": ["تعديل", "اختبار الاتصال", "أرشفة"]},
+    "delivery_company_company_section": {"cards": 12, "total": 277, "sum_of_cards": 277},
+    "prod_function_errors_since_1507Z": 0,
+    "dashboard_callable_status": "200/204 (no 500)"
+  },
+  "protected_legacy_shipments": {
+    "count": 7,
+    "clickOrderRef_preserved": true,
+    "rewritten": false,
+    "note": "6 carry VNX-<docId> and 1 carries VNX-000052; updateTime from 08–15 Dec, unchanged by this delivery"
+  },
+  "production_unverified": [
+    "Click portal (admin.clickdelivery.org) rendering «كود التاجر» for a NEW shipment requires creating a real Click shipment; covered instead by unit/emulator setorder payload assertions (Client_Serial == clickOrderRef == orderNumber).",
+    "Physical-device install of the signed APK/AAB was not performed; signing/version verified by apksigner/aapt and the CI build."
+  ]
+}
