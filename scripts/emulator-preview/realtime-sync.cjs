@@ -88,10 +88,9 @@ async function main(){
   await nav(A,'orders');
   await A.locator('flt-glass-pane').waitFor({state:'attached',timeout:30000});
   await A.waitForTimeout(1500);
-  // The store-wide grid labels its status facet «حالة الطلب والشحنة» (the
-  // unified display status); the internal-only wording «الحالة الداخلية» is
-  // used inside the internal/delivery buckets only.
-  await setDropdown(A,'حالة الطلب والشحنة','جديد');
+  // The store-wide grid labels its status facet «حالة الطلب» (the INTERNAL
+  // store status, in every scope); carrier states live only in «حالة الشحنة».
+  await setDropdown(A,'حالة الطلب','جديد');
   await waitRow(A,customer,{present:true,timeout:30000});
   await A.evaluate(()=>{window.__velnixNoReload='keep-me';});
   await A.screenshot({path:path.join(out,'realtime-A-new-filter.png')});
@@ -110,7 +109,7 @@ async function main(){
  });
 
  await scenario('the order is still in «جميع طلبات المتجر» (one card, still in the store book)',async()=>{
-  await setDropdown(A,'حالة الطلب والشحنة','الكل');
+  await setDropdown(A,'حالة الطلب','الكل');
   await waitRow(A,customer,{present:true,timeout:25000});
   await A.screenshot({path:path.join(out,'realtime-A-back-in-all.png')});
   const got=await okay(A,'getOrder',{id:orderId});
