@@ -62,3 +62,31 @@ test('archiving does not stop incoming updates for previously sent shipments',()
   assert.match(webhook,/companyCredentials\(companyId,\{allowInactive:true(?:,requireSecrets:false)?\}\)/);
   assert.match(polling,/companyCredentials\(o\.companyId,\{allowInactive:true\}\)/);
 });
+test('the store-wide display facet is one derived classifier shared by counters and lists',()=>{
+  const display=fs.readFileSync(path.join(__dirname,'../src/display_status.js'),'utf8');
+  const query=fs.readFileSync(path.join(__dirname,'../src/query.js'),'utf8');
+  const view=fs.readFileSync(path.join(__dirname,'../src/order_view.js'),'utf8');
+  // One classifier, one vocabulary: the internal statuses, the carrier states
+  // namespaced by `ship_` (so a shared Arabic name can never collapse two
+  // different facts) and the two explicit non-carrier markers.
+  assert.match(display,/const CARRIER_PREFIX='ship_'/);
+  assert.match(display,/const DISPLAY_REVIEW='review_dispatch'/);
+  assert.match(display,/const DISPLAY_SENT_UNKNOWN='sent_unknown'/);
+  assert.match(display,/o\.dispatchState==='needs_review'/);
+  assert.match(display,/o\.deliveryAccepted===true/);
+  assert.match(display,/carrierDisplayKey\(state\)/);
+  // The lists and the counters both go through it, so a list always matches its
+  // counter; an unknown key is rejected instead of silently widening a list.
+  assert.match(query,/displayStateOf\(order\)!==filters\.display/);
+  assert.match(query,/invalid_display_status/);
+  assert.match(src,/counter\.display=display/);
+  assert.match(src,/where\('dispatchState','==','needs_review'\)/);
+  // The derived state is READ-ONLY: it is never written back to an order, so the
+  // internal status stays exactly the value the employee set.
+  assert.doesNotMatch(display,/FieldValue/);
+  assert.doesNotMatch(src,/displayState:/);
+  // The public order exposes the derived state beside — never instead of — the
+  // real internal status.
+  assert.match(view,/displayState,displayKind:displayKindOf\(displayState\),displayStale/);
+  assert.match(view,/status:o\.status,internalStatus:require\('\.\/policy'\)\.internalStatusOf\(o\)/);
+});

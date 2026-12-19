@@ -909,17 +909,25 @@ class _WebOrdersView extends StatelessWidget {
   /// explicit flex weight, so the row shares the width precisely and never
   /// overflows or wraps — no horizontal scroll and no hidden condition.
   List<_Facet> _primaryFacets(BuildContext context) {
-    // The internal scope's «الحالة الداخلية» vocabulary is ONLY the internal
-    // store statuses. The carrier states «تم الإرسال» / «قيد التوصيل» / «مرتجع»
-    // are driven by the delivery flow and live in the independent «حالة الشحنة»
-    // facet, so they are never mixed into «الحالة الداخلية». The store-wide
-    // «all» scope keeps every status so its own grid tiles stay reachable.
+    // «جميع طلبات المتجر» uses the ONE derived display vocabulary: an unsent
+    // order keeps its internal status, a shipment the delivery company CONFIRMED
+    // shows the real carrier state, and the unresolved / sent-but-not-yet-read
+    // shipments are their own explicit entries. It is the SAME classifier the
+    // tiles, the counters and the status column use, so a list always matches its
+    // tile. The internal scope keeps the internal store statuses only (the
+    // carrier states have their own «حالة الشحنة» facet); the delivery scope
+    // keeps the carrier states on «حالة الشحنة» too.
+    final storeWide = state.bucket == 'all';
     final internalOnly = state.bucket == 'internal';
     final statusItems = <String, String>{
       'all': 'الكل',
-      for (final s
-          in internalOnly ? internalChangeableStatuses : OrderStatus.values)
-        s.name: s.label,
+      if (storeWide)
+        for (final key in allStoreDisplayKeys)
+          key: displayStatusForKey(key).label
+      else
+        for (final s
+            in internalOnly ? internalChangeableStatuses : OrderStatus.values)
+          s.name: s.label,
     };
     final shippingItems = <String, String>{
       'all': 'الكل',
@@ -969,10 +977,14 @@ class _WebOrdersView extends StatelessWidget {
         9,
         _dropdown(
           label: 'الحالة',
-          fullLabel: 'الحالة الداخلية',
-          value: state.status ?? 'all',
+          fullLabel: storeWide ? 'حالة الطلب والشحنة' : 'الحالة الداخلية',
+          value: storeWide
+              ? state.filters['display']?.toString() ?? 'all'
+              : state.status ?? 'all',
           items: statusItems,
-          onChanged: state.webSetStatus,
+          onChanged: storeWide
+              ? (v) => state.webSetFilter('display', v)
+              : state.webSetStatus,
         ),
       ),
       // The delivery-company facet exists only where a shipment can: the
@@ -1865,12 +1877,29 @@ class _WebOrdersView extends StatelessWidget {
       );
     }
     if (c.key == 'status') {
-      // «الحالة» is the INTERNAL store status — the value the employee set. It is
-      // never replaced by the delivery company's shipment state (that lives in
-      // its own «الشحنة» column), so an internally «قيد التجهيز» order can never
-      // appear as «قيد انتظار الموافقة» here.
+      // In «جميع طلبات المتجر» the cell shows the order's ONE derived display
+      // state: its real internal status while unsent, or the real carrier state
+      // once the delivery company confirmed the shipment. A confirmed Click
+      // shipment can therefore never read «قيد التجهيز» here. The other buckets
+      // keep the internal «الحالة» (the shipment state has its own «الشحنة»
+      // column), so the two vocabularies are never merged into one cell.
       final internal = internalStatusFor(o);
       final carrier = shippingStatusFor(o);
+      if (state.bucket == 'all') {
+        final display = displayStatusFor(o);
+        final tip = display.kind == 'internal'
+            ? 'الحالة الداخلية: ${display.label}'
+            : '${display.label}\nالحالة الداخلية: ${internal.label}';
+        return _cellFrame(
+          c.width,
+          child: Center(
+            child: Tooltip(
+              message: tip,
+              child: _statusPill(display.label, display.color),
+            ),
+          ),
+        );
+      }
       final tip = carrier == null
           ? 'الحالة الداخلية: ${internal.label}'
           : 'الحالة الداخلية: ${internal.label}\nحالة الشحنة: ${carrier.label}';

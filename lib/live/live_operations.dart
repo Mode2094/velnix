@@ -36,7 +36,7 @@ class _LiveReportsState extends State<LiveReports> {
               ),
               const SizedBox(height: 7),
               const Text(
-                'ملخص الحالات للطلبات التي يسمح حسابك برؤيتها؛ لا يتضمن إدارة مالية أو محاسبة.',
+                'ملخص الحالات الداخلية للطلبات التي يسمح حسابك برؤيتها؛ حالة الشحنة الفعلية لكل طلب تظهر منفصلة في قائمة الطلبات ولا تُدمج هنا. لا يتضمن إدارة مالية أو محاسبة.',
                 style: TextStyle(color: VColors.muted),
               ),
               if (data['partial'] == true)

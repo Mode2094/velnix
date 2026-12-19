@@ -38,7 +38,7 @@ const salesAuth={uid:'click_sales',token:{email_verified:true,firebase:{sign_in_
 before(async()=>{
   // Keep this file idempotent when a local emulator is reused between runs.
   for(const [field,values] of [
-    ['clickOrderRef',['VNX-CLICK-TEST-20261019-d','REF-AMBIGUOUS-SEND','REF-UNIQUE-1','REF-UNIQUE-2','REF-API-CONFIRMED','REF-GENERIC','VNX-900001','VNX-900002','VNX-900777','VNX-click_no_number']],
+    ['clickOrderRef',['VNX-CLICK-TEST-20261019-d','REF-AMBIGUOUS-SEND','REF-UNIQUE-1','REF-UNIQUE-2','REF-API-CONFIRMED','REF-GENERIC','VNX-900001','VNX-900002','VNX-900003','VNX-900555','VNX-900777','VNX-click_no_number']],
     ['providerOrderId',['1318368','7777777','7777778','8888888']],
   ]){
     for(const value of values){
@@ -62,17 +62,20 @@ async function clickOrder(id,over={}){
 }
 test('an ambiguous Click create with an inconclusive read keeps needs_review, stores the exact merchant reference and blocks a resend',async()=>{
   clickSendCalls=0;clickReadCalls=0;
-  clickSendError=Object.assign(new Error('click_ambiguous_creation'),{code:'click_ambiguous_creation',clickOrderRef:'REF-AMBIGUOUS-SEND',clickClientSerial:'SERIAL-AMBIGUOUS-SEND'});
+  // The adapter reports the Client_Serial it actually sent. Under the new
+  // contract that value IS the official order number, never a custom code.
+  clickSendError=Object.assign(new Error('click_ambiguous_creation'),{code:'click_ambiguous_creation',clickOrderRef:'VNX-900555',clickClientSerial:'VNX-900555'});
   clickReadError=Object.assign(new Error('timeout'),{name:'AbortError'});
-  const ref=await clickOrder('click_ambiguous');
+  const ref=await clickOrder('click_ambiguous',{orderNumber:'VNX-900555'});
   await assert.rejects(dispatch(ref.id),{code:'unavailable'});
   assert.equal(clickSendCalls,1,'exactly one carrier attempt is allowed');
   assert.equal(clickReadCalls,1,'one bounded read-only verification is attempted');
   const afterFirst=(await ref.get()).data();
   assert.equal(afterFirst.dispatchState,'needs_review');
   assert.match(afterFirst.syncError,/Click قد يكون أنشأ الشحنة/);
-  assert.equal(afterFirst.clickOrderRef,'REF-AMBIGUOUS-SEND');
-  assert.equal(afterFirst.clickClientSerial,'SERIAL-AMBIGUOUS-SEND');
+  assert.equal(afterFirst.clickOrderRef,'VNX-900555','the kept reconciliation reference is the exact merchant code sent');
+  assert.equal(afterFirst.clickOrderRef,afterFirst.orderNumber);
+  assert.equal(afterFirst.clickClientSerial,'VNX-900555');
   await assert.rejects(dispatch(ref.id),{code:'failed-precondition'});
   assert.equal(clickSendCalls,1,'the review state must block an automatic resend');
   assert.equal((await ref.collection('events').where('action','==','dispatch_attempt_failed').get()).size,1);
@@ -116,14 +119,21 @@ test('a transient dispatch failure persists the sequential order number as the m
   assert.ok(data.nextClickSyncAt,'the failed dispatch is scheduled for automatic verification');
   clickSendError=null;clickReadError=null;
 });
-test('a legacy order without an order number still gets a deterministic reference',async()=>{
+test('an order with no official number is refused before any carrier call and never gets an invented reference',async()=>{
   clickSendCalls=0;clickReadCalls=0;
   clickSendError=Object.assign(new Error('click_send_rejected'),{code:'click_send_rejected',httpStatus:503});
   clickReadError=Object.assign(new Error('timeout'),{name:'AbortError'});
   const ref=await clickOrder('click_no_number');
-  await assert.rejects(dispatch(ref.id),{code:'unavailable'});
+  await assert.rejects(dispatch(ref.id),(e)=>{
+    assert.equal(e.code,'failed-precondition');
+    assert.match(e.message,/كود التاجر/,'the operator is told the official merchant code is missing');
+    return true;
+  });
+  assert.equal(clickSendCalls,0,'no setorder request is made without the official number');
   const data=(await ref.get()).data();
-  assert.equal(data.clickOrderRef,'VNX-'+ref.id,'a legacy order falls back to the id form');
+  assert.equal(data.dispatchState,'idle','a pre-send validation failure leaves the order retryable, not in review');
+  assert.equal(data.clickOrderRef,undefined,'no VNX-<docId> (or any) fallback reference is invented or stored');
+  assert.equal(data.dispatchLockId,undefined);
   clickSendError=null;clickReadError=null;
 });
 test('a confirmed read auto-resolves an uncertain dispatch without creating a shipment',async()=>{
@@ -160,7 +170,7 @@ test('the server-side Click send flag keeps the path blocked before any carrier 
   clickSendCalls=0;
   await db.doc('companies/click_fixture').update({clickSendEnabled:false});
   try {
-    const ref=await clickOrder('click_send_disabled_flag');
+    const ref=await clickOrder('click_send_disabled_flag',{orderNumber:'VNX-900003'});
     await assert.rejects(dispatch(ref.id),{code:'failed-precondition'});
     assert.equal(clickSendCalls,0,'no carrier call is attempted while the flag is off');
   } finally {

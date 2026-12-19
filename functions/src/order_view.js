@@ -1,6 +1,7 @@
 'use strict';
 const {can,canEditOrder,allowedTransition,STATUSES,dispatchBlocked,canResolveDispatch,correctionTargets,CARRIER_DELETION_STATES,canManageCarrierDeletion}=require('./policy');
 const {shippingStatus,isApiConfirmed,isExceptionStatus}=require('./shipping_status');
+const {displayStateOf,displayKindOf,displayStateIsStale}=require('./display_status');
 const safeDate=v=>v?.toDate?.()?.toISOString?.() ?? null;
 // A non-blocking operational warning derived from two independent facts. It
 // never changes either one: the internal status stays the store's accounting
@@ -16,11 +17,16 @@ function carrierAttention(o,internal){
 function publicOrder(d) {
   const o=d.data();
   const internal=require('./policy').internalStatusOf(o);
+  // The ONE derived operational state for the all-store views (status column,
+  // filters, counters, cards). Derived from existing fields on every read; it
+  // never overwrites `status`/`internalStatus` and never invents a carrier state.
+  const displayState=displayStateOf(o);
   return {id:d.id,orderNumber:o.orderNumber||null,barcodeValue:o.barcodeValue||`VNX-${d.id}`,customer:o.customer,phone:o.phone,extraPhone:o.extraPhone||'',city:o.city,area:o.area,
     address:o.address,description:o.description,quantity:o.quantity,amount:o.amountMinor/1000,
     pageId:o.pageId||null,pageName:o.pageName||null,pageFacebookUrl:o.pageFacebookUrl||null,
     pagePhone:o.pagePhone||'',pageWhatsapp:o.pageWhatsapp||'',orderType:o.orderType||'normal',
     paymentMethod:o.paymentMethod,note:o.note||'',status:o.status,internalStatus:require('./policy').internalStatusOf(o),createdBy:o.createdBy,createdByName:o.createdByName,
+    displayState,displayKind:displayKindOf(displayState),displayStale:displayStateIsStale(o),
     companyId:o.companyId||null,trackingNumber:o.trackingNumber||null,remoteStatus:o.remoteStatus||null,providerOrderId:o.providerOrderId||null,
     clickOrderRef:o.clickOrderRef||null,clickClientSerial:o.clickClientSerial||null,clickStatusRaw:o.clickStatusRaw||null,clickStatusDate:o.clickStatusDate||null,
     clickStatusNote:o.clickStatusNote||null,clickAmounts:o.clickAmounts||null,shippingStatus:shippingStatus(o.shippingStatus),shippingStatusSource:o.shippingStatusSource||null,shippingStatusUpdatedAt:safeDate(o.shippingStatusUpdatedAt),

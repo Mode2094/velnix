@@ -1,6 +1,7 @@
 'use strict';
 const {arabicDigits, documentId, STATUSES, ORDER_TYPES, JORDAN_CITIES, CARRIER_DELETION_STATES}=require('./policy');
 const {SHIPPING_STATUSES}=require('./shipping_status');
+const {isDisplayState,displayStateOf,carrierStateOf,DISPLAY_REVIEW}=require('./display_status');
 function normalizeCustomer(value) {
   return String(value||'').normalize('NFKC').toLocaleLowerCase('ar').trim()
     .replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/\s+/g,' ');
@@ -50,10 +51,14 @@ const DISPATCH_GROUPS = Object.freeze({
 function parseFilters(data={}) {
   const filters={status:data.status||null,bucket:data.bucket||'all',companyId:data.companyId||null,createdBy:data.createdBy||null,
     pageId:data.pageId||null,orderType:data.orderType||null,city:data.city||null,area:data.area||null,
-    dispatch:data.dispatch||null,shippingStatus:data.shippingStatus||null,unshipped:null,phone:null,barcode:null,product:null,note:null,deletion:null};
+    dispatch:data.dispatch||null,shippingStatus:data.shippingStatus||null,display:data.display||null,unshipped:null,phone:null,barcode:null,product:null,note:null,deletion:null};
   if(filters.status&&!STATUSES.includes(filters.status))throw Error('invalid_status');
   // Delivery-company states are its own vocabulary, never an internal status.
   if(filters.shippingStatus&&!SHIPPING_STATUSES.includes(filters.shippingStatus))throw Error('invalid_shipping_status');
+  // The ALL-store display facet: one operational state per order (internal
+  // status, carrier state, unresolved send, or sent-but-unconfirmed). Validated
+  // here so a typo can never silently widen a list.
+  if(filters.display&&!isDisplayState(filters.display))throw Error('invalid_display_status');
   // `unshipped` selects orders assigned to a company whose shipment was never
   // confirmed as sent (no carrier link / API state): assignment is not sending.
   if(data.unshipped===true)filters.unshipped=true;
@@ -114,6 +119,18 @@ function applyFilters(query,filters) {
   // A delivery-company state is indexed on its own facet so it never narrows
   // (or is narrowed by) the internal status.
   if(filters.shippingStatus)query=query.where('shippingStatus','==',filters.shippingStatus);
+  // The display facet is a derived state: push down the ONE indexed predicate
+  // that is implied by it (status, dispatchState or shippingStatus) and let
+  // matchingFilters apply the exact derived condition. This keeps the scan
+  // narrow while the returned set stays byte-for-byte the set the counter counted.
+  if(filters.display){
+    if(STATUSES.includes(filters.display))query=query.where('status','==',filters.display);
+    else if(filters.display===DISPLAY_REVIEW)query=query.where('dispatchState','==','needs_review');
+    else {
+      const state=carrierStateOf(filters.display);
+      if(state)query=query.where('shippingStatus','==',state);
+    }
+  }
   // pageId/orderType are pushed down (indexed with createdAt). city/area/amount
   // and the dispatch group are applied in-memory by matchingFilters to avoid an
   // index explosion; they only narrow an already-scoped, bounded page.
@@ -125,6 +142,9 @@ function applyFilters(query,filters) {
 }
 function matchingFilters(order,filters) {
   if(filters.status&&order.status!==filters.status)return false;
+  // The ALL-store display facet: the SAME derived classifier the counters, the
+  // cards and the status column use, so a list always matches its counter.
+  if(filters.display&&displayStateOf(order)!==filters.display)return false;
   // Delivery-company state matched separately; an unassigned order has none.
   if(filters.shippingStatus&&(order.shippingStatus||null)!==filters.shippingStatus)return false;
   // Assignment is not sending: `unshipped` keeps only assigned orders whose

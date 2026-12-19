@@ -42,7 +42,7 @@ test('two concurrent direct dispatches of the same order reach Click exactly onc
   sendCalls=0;sendRelease=undefined;
   const ref=db.doc('orders/concurrent_direct');
   await ref.set({customer:'عميل التزامن',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع',description:'طرد',quantity:1,amountMinor:1000,
-    createdBy:'concurrent_gm',status:'ready',dispatchState:'idle',companyId:'click_concurrent',orderType:'normal',revision:0});
+    orderNumber:'VNX-000900',createdBy:'concurrent_gm',status:'ready',dispatchState:'idle',companyId:'click_concurrent',orderType:'normal',revision:0});
 
   // Fire both send requests; the first acquires the dispatch lock, the second
   // must be refused by the transaction before it can reach Click.

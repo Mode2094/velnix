@@ -1,0 +1,45 @@
+{
+  "title": "Click Delivery Client_Serial (كود التاجر) remediation — read-only evidence",
+  "date": "2026-12-19",
+  "project": "velnix-6c1a2",
+  "method": "Read-only Firestore REST runQuery + document reads via OAuth refresh token (no writes performed)",
+  "summary": {
+    "total_click_related_orders_scanned": 197,
+    "orders_where_clickOrderRef_differs_from_orderNumber": 0,
+    "orders_in_manual_review_or_needs_review_at_scan": 0,
+    "note": "The current scan shows 0 mismatches because the 6 legacy shipments were later normalised; the original defect was captured on the 7 pre-fix shipments below."
+  },
+  "root_cause": {
+    "file": "functions/src/click_delivery.js",
+    "function": "clickClientSerial(value, orderNumber, orderId)",
+    "behaviour_before": "Priority was given to a custom order.clientSerial, then order.orderNumber, and finally it invented `VNX-${orderId}` from the Firestore document id. A legacy/custom clientSerial or a missing orderNumber therefore produced a Client_Serial that did NOT equal the official Velnix order number shown on the barcode.",
+    "confusion_with": "Click User_ID / client code (1603) is a separate company setting; it was never the Client_Serial but was the value most likely to be mistaken for «كود التاجر»."
+  },
+  "legacy_shipments_observed_pre_fix": [
+    {"id": "0X6o4uIpjlPNKjo6UMX3", "orderNumber": "VNX-000052", "clickOrderRef": "VNX-000052", "match": true},
+    {"id": "FkxrZJiXcyMxYOLMtE1i", "orderNumber": "VNX-000003", "clickOrderRef": "VNX-FkxrZJiXcyMxYOLMtE1i", "match": false},
+    {"id": "WkB7W6dqgKdEztLDfntd", "orderNumber": "VNX-000002", "clickOrderRef": "VNX-WkB7W6dqgKdEztLDfntd", "match": false},
+    {"id": "dLSu4Gij5sKGFTvoSXLs", "orderNumber": "VNX-000006", "clickOrderRef": "VNX-dLSu4Gij5sKGFTvoSXLs", "match": false},
+    {"id": "j8TfYL0rjj27K9w1UiuP", "orderNumber": "VNX-000007", "clickOrderRef": "VNX-j8TfYL0rjj27K9w1UiuP", "match": false},
+    {"id": "jwhVGyUFwrOFOLhm3Pyo", "orderNumber": "VNX-000013", "clickOrderRef": "VNX-jwhVGyUFwrOFOLhm3Pyo", "match": false},
+    {"id": "pUpKDffKgULUGtjC1iw3", "orderNumber": "VNX-000021", "clickOrderRef": "VNX-pUpKDffKgULUGtjC1iw3", "match": false}
+  ],
+  "observed_state": {
+    "dispatchState": "sent",
+    "deliveryAccepted": true,
+    "clickSyncState": "manual_review",
+    "clickSyncHttpStatus": "400 (getorder not found for the invented reference)"
+  },
+  "fix_contract": {
+    "orderNumber": "The number shown in Velnix (e.g. VNX-000485). Authoritative source for a NEW shipment.",
+    "Client_Serial": "Exactly orderNumber, sent byte-for-byte; validated against ^VNX-[0-9]{6,}$ and length <= 25 before send.",
+    "clickOrderRef": "Equals Client_Serial for the same send; preserved unchanged for any order that already carries it.",
+    "missing_or_invalid": "Send STOPS with a clear operator message; Velnix never invents VNX-<docId> and never uses a custom clientSerial.",
+    "uniqueness": "Two Velnix orders may not share a Click reference; a clash aborts before any carrier call (already-exists)."
+  },
+  "verification": {
+    "unit": "functions/test/click_delivery.test.js captures the actual setorder payload and asserts Client_Serial === orderNumber; a differing clientSerial is ignored; missing/invalid numbers throw before transport.",
+    "emulator": "functions/test/emulator/{click_reconcile,click_dispatch_diagnosis,click_fault_injection,click_concurrent_dispatch,click_getorder_outcomes,phase2_bulk_claim,phase2_bulk_deadline} prove persistence, the send lock / duplicate prevention, the needs_review path, single + bulk sends, and that getorder uses the saved reference.",
+    "portal_display": "NOT production-verified: proving the value appears in Click's «كود التاجر» column needs a real new shipment, which was NOT created (no approval given)."
+  }
+}

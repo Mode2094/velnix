@@ -82,7 +82,7 @@ void main() {
     VelnixGateway.instance = VelnixGateway.forTesting((name, data) async {
       switch (name) {
         case 'searchOrders':
-          searches.add([data['query'], data['status'], data['bucket']]);
+          searches.add([data['query'], data['display'], data['bucket']]);
           return {'items': <dynamic>[], 'nextAfterId': null, 'limited': false};
         case 'listOrders':
           return {'items': <dynamic>[], 'nextAfterId': null};
@@ -105,6 +105,9 @@ void main() {
     await tester.pumpAndSettle();
 
     // Change the status filter; the query must ride along, not be dropped.
+    // In «جميع طلبات المتجر» the «الحالة» control is the store-wide display
+    // facet, so «قيد المراجعة» is issued as the display key (the SAME key the
+    // tiles and counters use) and must still ride along with the query.
     await tester.ensureVisible(find.text('جميع الحالات').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('جميع الحالات').first);
@@ -115,7 +118,7 @@ void main() {
     expect(
       searches.any((c) => c[0] == 'عميل' && c[1] == 'review'),
       isTrue,
-      reason: 'combined search+status must be issued with both criteria',
+      reason: 'combined search+display must be issued with both criteria',
     );
   });
 

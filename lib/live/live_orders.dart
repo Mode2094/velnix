@@ -20,6 +20,7 @@ class LiveOrders extends StatefulWidget {
     this.shippingStatus,
     this.dispatch,
     this.deletion,
+    this.display,
     this.companyId,
     this.initialFilters = const {},
     this.onFiltersChanged,
@@ -47,6 +48,12 @@ class LiveOrders extends StatefulWidget {
   /// bucket/status filters and never mixes their vocabulary. Null keeps the
   /// ordinary order list.
   final String? deletion;
+
+  /// The store-wide derived state («جميع طلبات المتجر»), one key of
+  /// [allStoreDisplayKeys]. Set only by the all-store status grid's tiles; it is
+  /// the SAME classifier the status column and the counters use, so the list
+  /// opened from a tile holds exactly the orders the tile counted.
+  final String? display;
   final String? companyId;
   final Map<String, dynamic> initialFilters;
   final ValueChanged<Map<String, dynamic>>? onFiltersChanged;
@@ -257,21 +264,23 @@ class _LiveOrdersState extends State<LiveOrders> {
   /// Web section "المجموعة" dropdown: switches between the store-wide book, the
   /// internal (not-yet-accepted) queue and the accepted delivery queue. Mirrors
   /// the orders form: an internal status is meaningless on the carrier facet and
-  /// vice versa, so switching scope clears the other vocabulary rather than
-  /// mixing the two in one query.
+  /// vice versa, the store-wide display facet belongs to «all» only, and the
+  /// all-store view is driven by its own display facet — so switching scope
+  /// clears the filters that cannot survive it rather than mixing vocabularies.
   void webSetBucket(String? value) {
     final next = (value == null || value.isEmpty) ? 'all' : value;
     setState(() {
       bucket = next;
+      final f = {...filters}..remove('display');
       if (bucket == 'delivery') {
         status = null;
       } else {
         shippingStatus = null;
         _dispatch = null;
-        if (filters.containsKey('dispatch')) {
-          filters = {...filters}..remove('dispatch');
-        }
+        f.remove('dispatch');
+        if (bucket == 'all') status = null;
       }
+      filters = f;
     });
     load(reset: true);
   }
@@ -528,6 +537,8 @@ class _LiveOrdersState extends State<LiveOrders> {
     if (bucket == 'delivery' && !sent) return false;
     if (bucket == 'internal' && sent) return false;
     if (status != null && o['status'] != status) return false;
+    final displayFilter = filters['display'];
+    if (displayFilter != null && displayKeyOf(o) != displayFilter) return false;
     if (shippingStatus != null && o['shippingStatus'] != shippingStatus) {
       return false;
     }
@@ -791,6 +802,11 @@ class _LiveOrdersState extends State<LiveOrders> {
       _dispatch = filters['dispatch'] as String?;
     }
     _deletion = widget.deletion;
+    // The store-wide display facet rides in the existing filter map (spread into
+    // every list/search call by the gateway), so no new wire contract is added.
+    if (widget.display != null) {
+      filters = {...filters, 'display': widget.display};
+    }
     bucket = widget.bucket;
     load(reset: true);
     if (kIsWeb) _loadWebMeta();
@@ -952,9 +968,10 @@ class _LiveOrdersState extends State<LiveOrders> {
       status = null;
       shippingStatus = null;
       _dispatch = null;
-      if (filters.containsKey('dispatch')) {
-        filters = {...filters}..remove('dispatch');
-      }
+      final next = {...filters}
+        ..remove('dispatch')
+        ..remove('display');
+      filters = next;
     });
     load(reset: true);
   }
@@ -990,13 +1007,16 @@ class _LiveOrdersState extends State<LiveOrders> {
     if (bucket == 'all' &&
         status == null &&
         shippingStatus == null &&
-        _dispatch == null) {
+        _dispatch == null &&
+        filters['display'] == null) {
       return const SizedBox.shrink();
     }
     final parts = <String>[
       if (bucket != 'all')
         bucket == 'delivery' ? 'شركات التوصيل' : 'الطلبات الداخلية',
       if (status != null) statusLabels[status] ?? status!,
+      if (filters['display'] != null)
+        displayStatusForKey(filters['display'].toString()).label,
       if (shippingStatus != null) _shippingLabel(shippingStatus!),
       if (_dispatch != null) _dispatchLabel(_dispatch!),
     ];
@@ -1150,56 +1170,92 @@ class _LiveOrdersState extends State<LiveOrders> {
             onChanged: (v) {
               setState(() {
                 bucket = v ?? 'all';
+                // The store-wide display facet belongs to «all» only; it
+                // never crosses into a bucket.
+                final next = {...filters}..remove('display');
                 // An internal status is meaningless on the carrier facet and
-                // vice versa; switching scope clears the other filter so the
-                // two vocabularies are never mixed in one query.
+                // vice versa, and the all-store view is driven by its own
+                // display facet, so switching scope clears the filters that
+                // cannot survive it and the two vocabularies are never mixed
+                // in one query.
                 if (bucket == 'delivery') {
                   status = null;
                 } else {
                   shippingStatus = null;
                   _dispatch = null;
-                  if (filters.containsKey('dispatch')) {
-                    filters = {...filters}..remove('dispatch');
-                  }
+                  next.remove('dispatch');
+                  if (bucket == 'all') status = null;
                 }
+                filters = next;
               });
               load(reset: true);
             },
           );
           final shipping = _shippingScope;
+          // «جميع طلبات المتجر» uses the ONE store-wide display vocabulary: an
+          // unsent order keeps its internal status, a confirmed shipment shows
+          // the real carrier state, and the unresolved/not-yet-read shipment
+          // states are their own entries. This is the same classifier the tiles,
+          // the counters and the status column use, so the list matches its tile.
+          final storeWide = bucket == 'all';
           final b = DropdownButtonFormField<String>(
             isExpanded: true,
-            initialValue: (shipping ? shippingStatus : status) ?? 'all',
+            initialValue:
+                (shipping
+                    ? shippingStatus
+                    : storeWide
+                    ? filters['display']?.toString()
+                    : status) ??
+                'all',
             decoration: InputDecoration(
-              labelText: shipping ? 'حالة الشحنة' : 'حالة الطلب',
+              labelText: shipping
+                  ? 'حالة الشحنة'
+                  : storeWide
+                  ? 'حالة العرض'
+                  : 'حالة الطلب',
             ),
             items: [
               DropdownMenuItem(
                 value: 'all',
-                child: Text(shipping ? 'جميع حالات الشحنة' : 'جميع الحالات'),
+                child: Text(
+                  shipping
+                      ? 'جميع حالات الشحنة'
+                      : storeWide
+                      ? 'جميع الحالات'
+                      : 'جميع الحالات',
+                ),
               ),
               if (shipping)
                 ...ShippingStatus.values.map(
                   (s) => DropdownMenuItem(value: s.name, child: Text(s.label)),
                 )
+              else if (storeWide)
+                for (final key in allStoreDisplayKeys)
+                  DropdownMenuItem(
+                    value: key,
+                    child: Text(displayStatusForKey(key).label),
+                  )
               else
                 // «حالة الطلب» is the INTERNAL store vocabulary in the internal
-                // scope. The carrier states «تم الإرسال» / «قيد التوصيل» /
-                // «مرتجع» are driven by the delivery company and are filtered
-                // through «حالة الشحنة». The store-wide «all» scope keeps every
-                // status so its own grid tiles stay reachable.
-                ...(bucket == 'internal'
-                        ? internalChangeableStatuses
-                        : OrderStatus.values)
-                    .map(
-                      (s) =>
-                          DropdownMenuItem(value: s.name, child: Text(s.label)),
-                    ),
+                // scope. The carrier states are driven by the delivery company
+                // and are filtered through «حالة الشحنة», so they are never
+                // mixed into the internal status filter.
+                ...internalChangeableStatuses.map(
+                  (s) => DropdownMenuItem(value: s.name, child: Text(s.label)),
+                ),
             ],
             onChanged: (v) {
               setState(() {
                 if (shipping) {
                   shippingStatus = v == 'all' ? null : v;
+                } else if (storeWide) {
+                  final next = {...filters};
+                  if (v == null || v == 'all') {
+                    next.remove('display');
+                  } else {
+                    next['display'] = v;
+                  }
+                  filters = next;
                 } else {
                   status = v == 'all' ? null : v;
                 }
@@ -2271,8 +2327,13 @@ class _LiveOrdersState extends State<LiveOrders> {
   Widget _orderCard(Map<String, dynamic> o) {
     final id = o['id'].toString();
     final isSelected = selected.contains(id);
-    final state = o['status']?.toString() ?? 'created',
-        color = statusColors[state] ?? VColors.brand;
+    // In the store-wide «جميع طلبات المتجر» view the chip is the order's ONE
+    // derived display state: its real internal status while unsent, or the real
+    // carrier state once the delivery company confirmed the shipment. The other
+    // buckets keep the internal status chip (the carrier states have their own
+    // column there).
+    final cell = orderStatusCellFor(bucket, o);
+    final color = cell.color;
     final scope = o['companyId'] != null ? 'شركة توصيل' : 'غير مسندة';
     final created = o['createdAt'] != null
         ? businessDate(o['createdAt'])
@@ -2340,7 +2401,7 @@ class _LiveOrdersState extends State<LiveOrders> {
                               _chip('يحتاج مراجعة', VColors.warning),
                             if (type != OrderType.normal)
                               _chip(type.label, VColors.aqua),
-                            _chip(statusLabels[state] ?? state, color),
+                            _chip(cell.label, color),
                           ],
                         ),
                       ],

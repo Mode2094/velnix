@@ -28,7 +28,7 @@ after(async()=>{await db.terminate();await deleteApp(getApp());});
 test('an expired deadline stops starting sends, marks partial and never fakes completion',async()=>{
   sendCalls=0;
   const ids=[];
-  for(let i=0;i<3;i++){const id='dl_order_'+i;await db.doc('orders/'+id).set({customer:'dl '+i,phone:'0790000000',city:'عمان',area:'x',address:'y',description:'d',amountMinor:1000,quantity:1,pageId:'p1',status:'ready',companyId:'click_dl',hasDelivery:true,dispatchState:'idle',createdBy:'dl_gm',revision:0,orderType:'normal',createdAt:Timestamp.now()});ids.push(id);}
+  for(let i=0;i<3;i++){const id='dl_order_'+i;await db.doc('orders/'+id).set({customer:'dl '+i,phone:'0790000000',city:'عمان',area:'x',address:'y',description:'d',amountMinor:1000,quantity:1,pageId:'p1',status:'ready',companyId:'click_dl',hasDelivery:true,dispatchState:'idle',createdBy:'dl_gm',revision:0,orderNumber:'VNX-'+String(400+i).padStart(6,'0'),orderType:'normal',createdAt:Timestamp.now()});ids.push(id);}
   const r=await functions.bulkDispatch.run({auth,data:{ids,operationId:'dl_deadline_op_0001'}});
   // With a 1ms deadline the loop stops before sending anything.
   assert.equal(sendCalls,0,'no send after the deadline');

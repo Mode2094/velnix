@@ -35,6 +35,7 @@ async function readyOrder(){
   const id='claim_order_'+(++seq);
   await db.doc('orders/'+id).set({customer:'جهة '+id,phone:'0790000000',city:'عمان',area:'x',address:'y',description:'d',amountMinor:12345,
     quantity:1,pageId:'p1',status:'ready',companyId:'click_claim',hasDelivery:true,dispatchState:'idle',createdBy:'claim_gm',revision:0,
+    orderNumber:'VNX-'+String(300+seq).padStart(6,'0'),
     orderType:'normal',createdAt:Timestamp.now()});
   return id;
 }

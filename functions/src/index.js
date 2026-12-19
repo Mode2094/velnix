@@ -17,7 +17,7 @@ const {allowedUrl,encryptSecret,decryptSecret,vendorRequest,verifyWebhook,remote
 const {orderForUser}=require('./order_view');
 const {deletionStateFor,carrierSnapshot,shouldRecordReview}=require('./carrier_deletion');
 const {providerFor,requireOperationalProvider}=require('./providers');
-const {CLICK_PROVIDER,readClickOrder,sendClickOrder,clickClientSerial}=require('./click_delivery');
+const {CLICK_PROVIDER,readClickOrder,sendClickOrder,clickReference}=require('./click_delivery');
 const {parseClickOrderResponse,classifyGetOrderFailure,resolveClickStatusTransition,nextClickSyncDecision}=require('./click_response');
 const {evaluateClickResolveDecision}=require('./click_resolve');
 const {shippingStatus,isApiConfirmed,acceptanceStateForShipping}=require('./shipping_status');
@@ -307,7 +307,7 @@ function carrierDeletionRecord(order,{state,source,reason,note,actor,existing}){
 }
 function firebaseError(e){
   if(e instanceof HttpsError)throw e;
-  const messages={invalid_page_size:'اختر حجم صفحة من 1 إلى 100',invalid_search:'أدخل بحثاً حتى 80 حرفاً',invalid_cursor:'تعذر متابعة القائمة؛ حدّثها',invalid_customer:'أدخل اسم مستلم صالحاً حتى 120 حرفاً',invalid_phone:'رقم الهاتف يجب أن يكون 10 أرقام إنجليزية',invalid_quantity:'الكمية يجب أن تكون عدداً صحيحاً من 1 إلى 10000',invalid_amount:'أدخل مبلغاً صالحاً حتى ثلاث منازل عشرية',invalid_city:'اختر محافظة أردنية من القائمة',invalid_area:'المنطقة مطلوبة',invalid_address:'العنوان مطلوب ولا يتجاوز 240 حرفاً',invalid_description:'وصف الطلب مطلوب ولا يتجاوز 500 حرف',invalid_paymentMethod:'اختر طريقة الدفع المتاحة',invalid_status_map:'اربط حالات الشركة بحالات الشحن الداخلية المسموحة',invalid_document_id:'معرف السجل غير صالح',invalid_date:'اختر تاريخاً صحيحاً',invalid_date_range:'نهاية الفترة يجب أن تلي بدايتها',invalid_status:'اختر حالة طلب صحيحة',invalid_shipping_status:'اختر حالة شحنة صحيحة من حالات شركة التوصيل',invalid_bucket:'اختر مجموعة طلبات صحيحة',invalid_order_type:'اختر نوع طلب صحيحاً',invalid_dispatch:'اختر حالة إرسال صحيحة',invalid_amount_range:'نطاق المبلغ غير صالح',invalid_phone_filter:'أدخل 3 أرقام على الأقل لفلتر الهاتف',invalid_barcode_filter:'فلتر الباركود طويل جداً',invalid_product_filter:'فلتر المنتج طويل جداً',invalid_note_filter:'فلتر الملاحظات طويل جداً',invalid_bulk:'العملية الجماعية غير صالحة',invalid_statement_ref:'مرجع كشف الشركة طويل جداً (الحد 80 حرفاً)',invalid_confirmation_note:'ملاحظة التأكيد المحاسبي طويلة جداً (الحد 300 حرف)',invalid_difference:'الفرق المالي غير صالح',invalid_name:'اسم الصفحة مطلوب ولا يتجاوز 120 حرفاً',invalid_page_url:'رابط Facebook يجب أن يبدأ بـ http أو https',invalid_page_phone:'رقم هاتف الصفحة غير صالح',invalid_page_whatsapp:'رقم WhatsApp غير صالح',invalid_logo:'شعار الصفحة غير صالح',invalid_device_token:'تعذر تسجيل الجهاز للإشعارات',invalid_delivery_url:'أدخل رابط API صالحاً باستخدام HTTPS',click_send_disabled:'إرسال Click غير مفعّل لهذه الشركة',click_auth_failed:'فشل اعتماد Click عند الإرسال؛ لم تُعتمد الشحنة',click_send_rejected:'رفض Click طلب الإنشاء؛ راجع بيانات الشحنة',click_response_too_large:'استجابة Click أكبر من الحد المسموح',click_invalid_json:'استجابة Click غير صالحة',click_transport_unavailable:'تعذر الاتصال بـClick',invalid_click_client_serial:'مرجع الشحنة أطول من 25 حرفاً؛ قصّره أو أعد توليده',invalid_click_order_ref:'مرجع شحنة Click غير صالح',invalid_click_user_id:'User_ID الخاص بـClick غير صالح',invalid_deletion_state:'حالة حذف الشحنة غير صالحة',invalid_deletion_source:'مصدر إشارة الحذف غير صالح',invalid_deletion_reason:'اذكر سبب الحذف (حتى 200 حرف)',invalid_deletion_note:'ملاحظة الحذف طويلة جداً (الحد 300 حرف)',integration_requires_manual_confirmation:'إشارة التكامل وحدها لا تؤكد الحذف؛ يلزم تأكيد بشري موثق',invalid_deletion_filter:'فلتر حذف الشحنة غير صالح'};
+  const messages={invalid_page_size:'اختر حجم صفحة من 1 إلى 100',invalid_search:'أدخل بحثاً حتى 80 حرفاً',invalid_cursor:'تعذر متابعة القائمة؛ حدّثها',invalid_customer:'أدخل اسم مستلم صالحاً حتى 120 حرفاً',invalid_phone:'رقم الهاتف يجب أن يكون 10 أرقام إنجليزية',invalid_quantity:'الكمية يجب أن تكون عدداً صحيحاً من 1 إلى 10000',invalid_amount:'أدخل مبلغاً صالحاً حتى ثلاث منازل عشرية',invalid_city:'اختر محافظة أردنية من القائمة',invalid_area:'المنطقة مطلوبة',invalid_address:'العنوان مطلوب ولا يتجاوز 240 حرفاً',invalid_description:'وصف الطلب مطلوب ولا يتجاوز 500 حرف',invalid_paymentMethod:'اختر طريقة الدفع المتاحة',invalid_status_map:'اربط حالات الشركة بحالات الشحن الداخلية المسموحة',invalid_document_id:'معرف السجل غير صالح',invalid_date:'اختر تاريخاً صحيحاً',invalid_date_range:'نهاية الفترة يجب أن تلي بدايتها',invalid_status:'اختر حالة طلب صحيحة',invalid_shipping_status:'اختر حالة شحنة صحيحة من حالات شركة التوصيل',invalid_display_status:'اختر حالة عرض صحيحة لجميع طلبات المتجر',invalid_bucket:'اختر مجموعة طلبات صحيحة',invalid_order_type:'اختر نوع طلب صحيحاً',invalid_dispatch:'اختر حالة إرسال صحيحة',invalid_amount_range:'نطاق المبلغ غير صالح',invalid_phone_filter:'أدخل 3 أرقام على الأقل لفلتر الهاتف',invalid_barcode_filter:'فلتر الباركود طويل جداً',invalid_product_filter:'فلتر المنتج طويل جداً',invalid_note_filter:'فلتر الملاحظات طويل جداً',invalid_bulk:'العملية الجماعية غير صالحة',invalid_statement_ref:'مرجع كشف الشركة طويل جداً (الحد 80 حرفاً)',invalid_confirmation_note:'ملاحظة التأكيد المحاسبي طويلة جداً (الحد 300 حرف)',invalid_difference:'الفرق المالي غير صالح',invalid_name:'اسم الصفحة مطلوب ولا يتجاوز 120 حرفاً',invalid_page_url:'رابط Facebook يجب أن يبدأ بـ http أو https',invalid_page_phone:'رقم هاتف الصفحة غير صالح',invalid_page_whatsapp:'رقم WhatsApp غير صالح',invalid_logo:'شعار الصفحة غير صالح',invalid_device_token:'تعذر تسجيل الجهاز للإشعارات',invalid_delivery_url:'أدخل رابط API صالحاً باستخدام HTTPS',click_send_disabled:'إرسال Click غير مفعّل لهذه الشركة',click_auth_failed:'فشل اعتماد Click عند الإرسال؛ لم تُعتمد الشحنة',click_send_rejected:'رفض Click طلب الإنشاء؛ راجع بيانات الشحنة',click_response_too_large:'استجابة Click أكبر من الحد المسموح',click_invalid_json:'استجابة Click غير صالحة',click_transport_unavailable:'تعذر الاتصال بـClick',invalid_click_client_serial:'مرجع الشحنة أطول من 25 حرفاً؛ قصّره أو أعد توليده',invalid_click_order_ref:'مرجع شحنة Click غير صالح',invalid_click_user_id:'User_ID الخاص بـClick غير صالح',invalid_deletion_state:'حالة حذف الشحنة غير صالحة',invalid_deletion_source:'مصدر إشارة الحذف غير صالح',invalid_deletion_reason:'اذكر سبب الحذف (حتى 200 حرف)',invalid_deletion_note:'ملاحظة الحذف طويلة جداً (الحد 300 حرف)',integration_requires_manual_confirmation:'إشارة التكامل وحدها لا تؤكد الحذف؛ يلزم تأكيد بشري موثق',invalid_deletion_filter:'فلتر حذف الشحنة غير صالح'};
   if(messages[e?.message])fail('invalid-argument',messages[e.message]);
   if(e?.code==='auth/email-already-exists')fail('already-exists','البريد الإلكتروني مستخدم بالفعل');
   if(e?.code==='auth/user-not-found')fail('unauthenticated','انتهت الجلسة أو الحساب غير موجود؛ سجّل الدخول من جديد');
@@ -673,6 +673,33 @@ exports.dashboardStats=callable(async req=>{
   const unshippedCount=Math.max(0,assignedTotal-confirmed.count-sending.count-needsReview.count);
   const unshippedAmount=Math.max(0,assignedAmount-confirmed.amountMinor-sending.amountMinor-needsReview.amountMinor);
   counter.operations={confirmed,unshipped:{count:unshippedCount,amountMinor:unshippedAmount},sending,needs_review:needsReview};
+  // The ALL-store display facet: ONE operational state per order, built with the
+  // SAME derived classifier used by the status column and by the list's `display`
+  // filter. It is an exact PARTITION of the store — internal statuses minus
+  // unresolved sends, the carrier states of confirmed shipments, the unresolved
+  // sends themselves, and confirmed shipments whose state has not been read yet —
+  // so the tiles always add up to the store total (nothing lost, nothing counted
+  // twice) and each tile's count is exactly the list it opens.
+  const {DISPLAY_REVIEW,DISPLAY_SENT_UNKNOWN,carrierDisplayKey}=require('./display_status');
+  const reviewByStatus=await aggregateGroups(
+    statuses.map(status=>base.map(query=>query.where('status','==',status).where('dispatchState','==','needs_review'))),
+    query=>sumOrders(query,showAmount));
+  const acceptedByState=await aggregateGroups(
+    shippingStates.map(state=>base.map(query=>query.where('deliveryAccepted','==',true).where('shippingStatus','==',state))),
+    query=>sumOrders(query,showAmount));
+  const display={};
+  for(let i=0;i<statuses.length;i++){
+    const status=statuses[i],inReview=reviewByStatus[i];
+    display[status]={count:Math.max(0,counter.internal[status].count-inReview.count),
+      amountMinor:Math.max(0,counter.internal[status].amountMinor-inReview.amountMinor)};
+  }
+  const acceptedWithState={count:0,amountMinor:0};
+  shippingStates.forEach((state,i)=>{display[carrierDisplayKey(state)]=acceptedByState[i];
+    acceptedWithState.count+=acceptedByState[i].count;acceptedWithState.amountMinor+=acceptedByState[i].amountMinor;});
+  display[DISPLAY_REVIEW]=counter.operations.needs_review;
+  display[DISPLAY_SENT_UNKNOWN]={count:Math.max(0,counter.operations.confirmed.count-acceptedWithState.count),
+    amountMinor:Math.max(0,counter.operations.confirmed.amountMinor-acceptedWithState.amountMinor)};
+  counter.display=display;
   return {counters:counter,partial:false,amountsVisible:showAmount};
 });
 exports.companyStats=callable(async req=>{
@@ -1187,13 +1214,27 @@ async function dispatchOrder(ref,user){
     // Persist the deterministic Click reference BEFORE the vendor call so any
     // outcome (transport error, timeout, ambiguous/rejected response) can still
     // be reconciled with a read-only getorder later. The reference is Click's
-    // Client_Serial — the field Click's portal labels «كود التاجر» — and is the
-    // Velnix sequential order number (e.g. `VNX-000001`), never the Firestore
-    // document id. It is therefore known up front and never depends on the
-    // response. An order that already carries a reference keeps it unchanged.
-    const preRef=c.provider===CLICK_PROVIDER
-      ? (typeof o.clickOrderRef==='string'&&o.clickOrderRef.trim()?o.clickOrderRef.trim():clickClientSerial(o.clientSerial,o.orderNumber,ref.id))
-      : null;
+    // Client_Serial — the field Click's portal labels «كود التاجر» — and, for a
+    // NEW shipment, is the Velnix official sequential order number (e.g.
+    // `VNX-000485`), never the Firestore document id and never a custom
+    // `clientSerial`. It is therefore known up front and never depends on the
+    // response. An order that already carries a reference keeps it unchanged
+    // (legacy shipments are never rewritten and never re-sent under a new code).
+    let preRef=null;
+    if(c.provider===CLICK_PROVIDER){
+      try{preRef=clickReference(o);}
+      catch(e){
+        fail('failed-precondition',e?.message==='invalid_click_client_serial'||e?.message==='invalid_click_order_ref'
+          ?'مرجع الشحنة المحفوظ لهذا الطلب غير صالح (أطول من 25 حرفاً). لم يبدأ الإرسال؛ صحّح المرجع أولاً.'
+          :'تعذر الإرسال: رقم الطلب التسلسلي الرسمي (كود التاجر) مفقود أو غير صالح. لا يُنشئ Velnix رقماً بديلاً ولا يستخدم معرّف المستند. صحّح رقم الطلب ثم أعد المحاولة.');
+      }
+      // Uniqueness: two Velnix orders must never point at the same Click code.
+      const clash=await tx.get(db.collection('orders').where('clickOrderRef','==',preRef).limit(2));
+      if(clash.docs.some(d=>d.id!==ref.id))fail('already-exists','مرجع Click المحسوب مستخدم لطلب آخر؛ لم يبدأ الإرسال. راجع ترقيم الطلبات.');
+      // The vendor call MUST send this exact reference, so the adapter reads it
+      // from the same object that is persisted here.
+      snapshot.clickOrderRef=preRef;
+    }
     persistedClickRef=preRef;
     tx.update(ref,{dispatchState:'sending',dispatchLockId:lockId,dispatchLockUntil:Timestamp.fromMillis(Date.now()+90000),
       // Recorded once, before the carrier call, so a later human review can prove

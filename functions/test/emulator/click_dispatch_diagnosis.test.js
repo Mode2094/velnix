@@ -35,8 +35,10 @@ before(async()=>{
 after(async()=>{await db.terminate();await deleteApp(getApp());});
 let seq=0;
 async function ready(over={}){
-  const id='diag_order_'+(++seq);const ref=db.doc('orders/'+id);
+  const n=++seq;
+  const id='diag_order_'+n;const ref=db.doc('orders/'+id);
   await ref.set({customer:'عميل تشخيص',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع',description:'طرد',quantity:1,amountMinor:1000,
+    orderNumber:'VNX-'+String(100+n).padStart(6,'0'),
     createdBy:'diag_gm',status:'ready',dispatchState:'idle',companyId:'click_diag',orderType:'normal',revision:0,...over});
   return ref;
 }
@@ -50,7 +52,9 @@ test('HTTP 2xx with no documented body is ambiguous: needs_review, reference kep
   assert.match(err.message,/نتيجة الإرسال غير مؤكدة/,'the customer sees a clear "unconfirmed" message, not a generic failure');
   const d=(await ref.get()).data();
   assert.equal(d.dispatchState,'needs_review');
-  assert.equal(d.clickOrderRef,'VNX-'+ref.id);
+  assert.match(d.orderNumber,/^VNX-[0-9]{6}$/,'the order carries an official sequential number');
+  assert.equal(d.clickOrderRef,d.orderNumber,'the official number — never the Firestore id — is the reference kept for reconciliation');
+  assert.equal(d.clickOrderRef.includes(ref.id),false);
   assert.equal(sendCalls,1);
   sendError=null;
 });

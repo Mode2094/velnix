@@ -18,7 +18,7 @@ process.env.GCLOUD_PROJECT='demo-velnix';process.env.ALLOWED_DELIVERY_HOSTS='loc
 const delivery=require('../../src/delivery');
 delivery.decryptSecret=async()=>'local-fixture-token';
 const clickDelivery=require('../../src/click_delivery');
-let sendCalls=0,sendError=null,readCalls=0,readError=null,readResponse=null;
+let sendCalls=0,sendError=null,readCalls=0,readError=null,readResponse=null,fseq=0;
 clickDelivery.sendClickOrder=async()=>{sendCalls++;if(sendError)throw sendError;throw Object.assign(new Error('click_ambiguous_creation'),{code:'click_ambiguous_creation',clickOrderRef:'SHOULD_NOT_APPEAR'});};
 clickDelivery.readClickOrder=async()=>{readCalls++;if(readError)throw readError;return readResponse;};
 const providers=require('../../src/providers');
@@ -39,6 +39,7 @@ after(async()=>{await db.terminate();await deleteApp(getApp());});
 async function ready(id){
   const ref=db.doc('orders/'+id);
   await ref.set({customer:'عميل الأعطال',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع',description:'طرد',quantity:1,amountMinor:1000,
+    orderNumber:'VNX-'+String(200+(++fseq)).padStart(6,'0'),
     createdBy:'faults_gm',status:'ready',dispatchState:'idle',companyId:'click_faults',orderType:'normal',revision:0});
   return ref;
 }
@@ -52,7 +53,8 @@ test('a 503 after potential receipt keeps needs_review, persists the reference, 
   assert.equal(sendCalls,1);
   const data=(await ref.get()).data();
   assert.equal(data.dispatchState,'needs_review');
-  assert.equal(data.clickOrderRef,'VNX-fault_503','the deterministic reference is persisted for reconciliation');
+  assert.equal(data.clickOrderRef,data.orderNumber,'the official number is the deterministic reference persisted for reconciliation');
+  assert.match(data.orderNumber,/^VNX-[0-9]{6}$/);
   assert.ok(data.nextClickSyncAt,'a verification pass is scheduled');
   await assert.rejects(dispatch(ref.id),{code:'failed-precondition'});
   assert.equal(sendCalls,1,'needs_review blocks every resend');

@@ -59,7 +59,7 @@ void main() {
       SessionPolicy({'id': 'gm', 'role': 'generalManager', 'active': true});
 
   testWidgets(
-    'the order list row chip is the INTERNAL status, never the carrier state',
+    'the store-wide list shows the real carrier state; the internal scope keeps the internal status',
     (tester) async {
       VelnixGateway.instance = VelnixGateway.forTesting((name, _) async {
         if (name == 'listOrders') {
@@ -78,12 +78,29 @@ void main() {
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
       });
-      await tester.pumpWidget(app(LiveOrders(policy: gm())));
+
+      // «جميع طلبات المتجر»: the order's ONE derived display state. Because the
+      // delivery company CONFIRMED the shipment, the real carrier state is shown
+      // and the stale internal «قيد التجهيز» can no longer appear here.
+      await tester.pumpWidget(
+        app(LiveOrders(key: const ValueKey('store'), policy: gm())),
+      );
       await tester.pumpAndSettle();
-      // The row says «قيد التجهيز» (internal) even though the shipment is
-      // awaiting approval; the carrier state is not shown in its place.
+      expect(find.text('قيد انتظار الموافقة'), findsOneWidget);
+      expect(find.text('قيد التجهيز'), findsNothing);
+
+      // «الطلبات الداخلية» keeps the internal workflow chip untouched.
+      await tester.pumpWidget(
+        app(
+          LiveOrders(
+            key: const ValueKey('internal'),
+            policy: gm(),
+            bucket: 'internal',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
       expect(find.text('قيد التجهيز'), findsOneWidget);
-      expect(find.text('قيد انتظار الموافقة'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

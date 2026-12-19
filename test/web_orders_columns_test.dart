@@ -112,4 +112,40 @@ void main() {
       expect(order['shippingStatus'], 'carrierWarehouse');
     });
   });
+
+  // The store-wide «جميع طلبات المتجر» scope shows the ONE derived display
+  // state; the internal and delivery scopes keep the internal «الحالة» because
+  // the shipment state has its own «الشحنة» column there.
+  group('the status cell depends on the scope', () {
+    final confirmedClick = {
+      'status': 'preparing',
+      'internalStatus': 'preparing',
+      'deliveryAccepted': true,
+      'dispatchState': 'sent',
+      'shippingStatus': 'awaitingPickup',
+    };
+
+    test('the store-wide scope shows the real carrier state', () {
+      final cell = orderStatusCellFor('all', confirmedClick);
+      expect(cell.label, 'قيد انتظار الموافقة');
+      expect(cell.label, isNot('قيد التجهيز'));
+    });
+
+    test('the internal and delivery scopes keep the internal status', () {
+      expect(
+        orderStatusCellFor('internal', confirmedClick).label,
+        'قيد التجهيز',
+      );
+      expect(
+        orderStatusCellFor('delivery', confirmedClick).label,
+        'قيد التجهيز',
+      );
+    });
+
+    test('an unsent order keeps its internal status in every scope', () {
+      final unsent = {'status': 'preparing'};
+      expect(orderStatusCellFor('all', unsent).label, 'قيد التجهيز');
+      expect(orderStatusCellFor('internal', unsent).label, 'قيد التجهيز');
+    });
+  });
 }

@@ -1,6 +1,6 @@
 'use strict';
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),http=require('node:http');
-const {CLICK_BASE,CLICK_PROVIDER,CLICK_CLIENT_SERIAL_MAX,CLICK_SETORDER_FIELDS,getOrderBody,getOrderBodyByUserId,setOrderBody,classifySetOrderResponse,isAmbiguousSetOrderOutcome,clickOrderIdFromSetOrderResponse,exerciseGetOrderRequest,readClickOrder,sendClickOrder}=require('../src/click_delivery');
+const {CLICK_BASE,CLICK_PROVIDER,CLICK_CLIENT_SERIAL_MAX,CLICK_SETORDER_FIELDS,getOrderBody,getOrderBodyByUserId,clickClientSerial,setOrderBody,classifySetOrderResponse,isAmbiguousSetOrderOutcome,clickOrderIdFromSetOrderResponse,exerciseGetOrderRequest,readClickOrder,sendClickOrder}=require('../src/click_delivery');
 const {providerFor,requireOperationalProvider}=require('../src/providers');
 const {vendorRequest}=require('../src/delivery');
 const company={provider:CLICK_PROVIDER,apiUrl:CLICK_BASE};
@@ -50,38 +50,57 @@ test('invalid IDs/credentials, HTTP errors and malformed/oversized responses do 
   assert.equal(getOrderBody(1,{...credentials,User_Pass:' password with spaces '}).User_Pass,' password with spaces ');
   for(const [response,error] of [[new Response('{}',{status:401}),/vendor_http_401/],[new Response('not JSON'),/vendor_invalid_json/],[new Response('[]'),/vendor_invalid_payload/],[new Response('{}',{headers:{'content-length':'1048577'}}),/vendor_response_too_large/]])await assert.rejects(exerciseGetOrderRequest(company,credentials,1,async()=>response),error);
 });
-test('setorder builder emits exactly the twelve supplied fields and refuses an overlong Client_Serial instead of silently truncating it',()=>{
-  const serial='VNX-CLICK-TEST-20261019-d';
-  const body=setOrderBody({id:'order-1',clientSerial:serial,customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000,note:'ملاحظة'},{User_Name:'local-user',User_Pass:'local-pass'});
+test('setorder emits exactly the twelve supplied fields and puts the official order number in Client_Serial',()=>{
+  const creds={User_Name:'local-user',User_Pass:'local-pass'};
+  const base={id:'0aBcDeFgHiJkLmNoPqRs',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000,note:'ملاحظة'};
+  // A NEW shipment uses the official sequential order number, byte for byte.
+  const body=setOrderBody({...base,orderNumber:'VNX-000485'},creds);
   assert.deepEqual(Object.keys(body).sort(),[...CLICK_SETORDER_FIELDS].sort());
-  assert.equal(body.Client_Serial,serial);
-  assert.equal(body.Client_Serial.length,CLICK_CLIENT_SERIAL_MAX);
+  assert.equal(body.Client_Serial,'VNX-000485');
+  assert.equal(body.Client_Serial.includes(base.id),false,'the Firestore id must never leak into the merchant-code field');
   assert.equal(body.Reciver_Address,'عمان - وسط - شارع اختبار');
   assert.equal(body.Ord_Amt,1);
   assert.equal(body.Ord_Quantity,1);
   assert.equal(body.Is_Ord_Exchange,false);
   assert.equal(body.Open_Shippment,false);
-  assert.throws(()=>setOrderBody({id:'order-1',clientSerial:'VNX-CLICK-TEST-20261019-d4a0f8fb',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000},{User_Name:'local-user',User_Pass:'local-pass'}),/invalid_click_client_serial/);
 });
-test('the «كود التاجر» field (Click Client_Serial) defaults to the sequential order number, never the Firestore id',()=>{
+test('a custom clientSerial and the Firestore id are never sources of Client_Serial',()=>{
   const creds={User_Name:'u',User_Pass:'p'};
   const base={id:'0aBcDeFgHiJkLmNoPqRs',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1000};
-  // No clientSerial supplied: the printed sequential order number is used, so
-  // the code Click stores always equals the one Velnix shows.
-  const withNumber=setOrderBody({...base,orderNumber:'VNX-000001'},creds);
-  assert.equal(withNumber.Client_Serial,'VNX-000001');
-  assert.equal(withNumber.Client_Serial.includes(base.id),false,'the Firestore id must not leak into the merchant-code field');
-  assert.ok(withNumber.Client_Serial.length<=CLICK_CLIENT_SERIAL_MAX);
-  // A caller-supplied serial still wins over the order number.
-  assert.equal(setOrderBody({...base,orderNumber:'VNX-000001',clientSerial:'CUSTOM-1'},creds).Client_Serial,'CUSTOM-1');
-  // Only a legacy order with no order number falls back to the id form.
-  assert.equal(setOrderBody(base,creds).Client_Serial,'VNX-'+base.id);
-  // An overlong order number is refused, never silently truncated by Click.
-  assert.throws(()=>setOrderBody({...base,orderNumber:'X'.repeat(CLICK_CLIENT_SERIAL_MAX+1)},creds),/invalid_click_client_serial/);
+  // A different custom clientSerial must NOT replace the official number.
+  assert.equal(setOrderBody({...base,orderNumber:'VNX-000485',clientSerial:'CUSTOM-9'},creds).Client_Serial,'VNX-000485');
+  // A missing official number STOPS the send instead of inventing a reference
+  // (no `VNX-<docId>`, no clientSerial fallback).
+  assert.throws(()=>setOrderBody(base,creds),/invalid_click_order_number/);
+  assert.throws(()=>setOrderBody({...base,orderNumber:'BAD-9'},creds),/invalid_click_order_number/);
+  assert.throws(()=>setOrderBody({...base,orderNumber:'VNX-12'},creds),/invalid_click_order_number/);
+  // A malformed official number is refused, never silently truncated.
+  assert.throws(()=>setOrderBody({...base,orderNumber:'VNX-'.repeat(8)},creds),/invalid_click_order_number/);
+});
+test('an already-resolved reference (legacy or in-flight) is preserved exactly, up to Click\'s 25-char limit',()=>{
+  const creds={User_Name:'u',User_Pass:'p'};
+  const base={id:'0aBcDeFgHiJkLmNoPqRs',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1000};
+  const serial='VNX-CLICK-TEST-20261019-d';
+  const body=setOrderBody({...base,clickOrderRef:serial},creds);
+  // The reference persisted for THIS send is exactly what is sent, so getorder
+  // always looks up the reference of the same send.
+  assert.equal(body.Client_Serial,serial);
+  assert.equal(body.Client_Serial.length,CLICK_CLIENT_SERIAL_MAX);
+  // A stored reference longer than 25 characters is refused, not truncated.
+  assert.throws(()=>setOrderBody({...base,clickOrderRef:'V'+'X'.repeat(26)},creds),/invalid_click_order_ref/);
+});
+test('the official order number is validated against the VNX-<6+ digits> format',()=>{
+  assert.equal(clickClientSerial('VNX-000485'),'VNX-000485');
+  assert.equal(clickClientSerial('  VNX-1234567 '),'VNX-1234567');
+  for(const bad of ['',null,'VNX-485','VNX-00048','vNX-000485','VNX-000485a','VNX-ABCDEF']){
+    assert.throws(()=>clickClientSerial(bad),/invalid_click_order_number/);
+  }
+  // Numeric but over Click's 25-char limit: refused, never truncated.
+  assert.throws(()=>clickClientSerial('VNX-'+'9'.repeat(26)),/invalid_click_client_serial/);
 });
 test('the owner-approved mapping sends the Velnix JOD amount as a clean 3-decimal Ord_Amt',()=>{
   const creds={User_Name:'u',User_Pass:'p'};
-  const base={id:'o',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1};
+  const base={id:'o',orderNumber:'VNX-000001',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1};
   for(const [minor,expected] of [[0,0],[1,0.001],[12345,12.345],[1000,1]]){
     const body=setOrderBody({...base,amountMinor:minor},creds);
     assert.equal(body.Ord_Amt,expected);
@@ -90,7 +109,7 @@ test('the owner-approved mapping sends the Velnix JOD amount as a clean 3-decima
 });
 test('setorder builder rejects missing or invalid values instead of inventing them',()=>{
   const creds={User_Name:'u',User_Pass:'p'};
-  const base={id:'o',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1};
+  const base={id:'o',orderNumber:'VNX-000001',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1};
   for(const [patch,error] of [[{customer:''},/invalid_click_receiver_name/],[{phone:'123'},/invalid_click_receiver_phone/],[{city:'',area:'',address:''},/invalid_click_receiver_address/],[{quantity:0},/invalid_click_quantity/],[{amountMinor:-1},/invalid_click_amount/]])assert.throws(()=>setOrderBody({...base,...patch},creds),error);
   assert.throws(()=>setOrderBody(base,{User_Name:'u'}),/invalid_click_credentials/);
   assert.throws(()=>setOrderBody(null,creds),/invalid_click_order/);
@@ -134,12 +153,12 @@ test('the policy number and malformed identifiers are refused before any read tr
 });
 test('the production send path is refused by the server-side flag before any transport call',async()=>{
   let calls=0;const spy=async()=>{calls++;return new Response('{}')};
-  await assert.rejects(sendClickOrder({...company,clickSendEnabled:false},{id:'o',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1},{User_Name:'u',User_Pass:'p'},spy),/click_send_disabled/);
+  await assert.rejects(sendClickOrder({...company,clickSendEnabled:false},{id:'o',orderNumber:'VNX-000001',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1},{User_Name:'u',User_Pass:'p'},spy),/click_send_disabled/);
   assert.equal(calls,0);
 });
 test('the observed setorder 400/200 outcomes are ambiguous creations that carry the exact merchant reference',async()=>{
   const enabled={...company,clickSendEnabled:true};
-  const order={id:'order-1',clientSerial:'VNX-CLICK-TEST-20261019-d',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000};
+  const order={id:'order-1',orderNumber:'VNX-000485',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000};
   const creds={User_Name:'local-user',User_Pass:'local-pass'};
   const observed={error:{Message:"The cast to value type 'System.Int64' failed because the materialized value is null."}};
   for(const [status,payload] of [[400,observed],[200,{}],[500,{error:{Message:'server error'}}]]){
@@ -147,32 +166,39 @@ test('the observed setorder 400/200 outcomes are ambiguous creations that carry 
     const transport=async(url,options)=>{received={url,options};return new Response(JSON.stringify(payload),{status,headers:{'content-type':'application/json'}})};
     await assert.rejects(sendClickOrder(enabled,order,creds,transport),(e)=>{
       assert.equal(e.code,'click_ambiguous_creation');
-      assert.equal(e.clickOrderRef,'VNX-CLICK-TEST-20261019-d');
-      assert.equal(e.clickClientSerial,'VNX-CLICK-TEST-20261019-d');
+      assert.equal(e.clickOrderRef,'VNX-000485');
+      assert.equal(e.clickClientSerial,'VNX-000485');
       return true;
     });
     assert.equal(received.url,CLICK_BASE+'/setorder');
     assert.equal(received.options.headers.Authorization,'client');
-    assert.deepEqual(JSON.parse(received.options.body).Client_Serial,'VNX-CLICK-TEST-20261019-d');
+    assert.deepEqual(JSON.parse(received.options.body).Client_Serial,'VNX-000485');
   }
 });
 test('a setorder response that carries a positive Order_ID is a confirmed creation',async()=>{
   const enabled={...company,clickSendEnabled:true};
-  const order={id:'order-1',clientSerial:'VNX-CLICK-TEST-20261019-d',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000};
+  const order={id:'order-1',orderNumber:'VNX-000485',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000};
   const creds={User_Name:'local-user',User_Pass:'local-pass'};
   const transport=async()=>new Response(JSON.stringify({Order_ID:1318368}),{status:200,headers:{'content-type':'application/json'}});
   const out=await sendClickOrder(enabled,order,creds,transport);
   assert.equal(out.ok,true);
   assert.equal(out.clickOrderId,1318368);
-  assert.equal(out.clickOrderRef,'VNX-CLICK-TEST-20261019-d');
-  assert.equal(out.clickClientSerial,'VNX-CLICK-TEST-20261019-d');
+  assert.equal(out.clickOrderRef,'VNX-000485');
+  assert.equal(out.clickClientSerial,'VNX-000485');
 });
 test('setorder auth and validation rejections stay distinct and never report a created shipment',async()=>{
   const enabled={...company,clickSendEnabled:true};
-  const order={id:'order-1',clientSerial:'VNX-CLICK-TEST-20261019-d',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000};
+  const order={id:'order-1',orderNumber:'VNX-000485',customer:'Velnix API Test',phone:'0779557077',city:'عمان',area:'وسط',address:'شارع اختبار',description:'طرد اختبار',quantity:1,amountMinor:1000};
   const creds={User_Name:'local-user',User_Pass:'local-pass'};
   const respond=(body,status)=>async()=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
   await assert.rejects(sendClickOrder(enabled,order,creds,respond({error:{Message:'بيانات مستخدم غير صحيحة'}},401)),(e)=>{assert.equal(e.code,'click_auth_failed');assert.equal(e.clickOrderRef,undefined);return true;});
   await assert.rejects(sendClickOrder(enabled,order,creds,respond({error:{Message:'validation failed'}},400)),(e)=>{assert.equal(e.code,'click_send_rejected');return true;});
   await assert.rejects(sendClickOrder(enabled,order,creds,respond({error:{Message:'server error'}},500)),(e)=>{assert.equal(e.code,'click_ambiguous_creation');return true;});
+});
+test('a send with no official order number never reaches the transport',async()=>{
+  const enabled={...company,clickSendEnabled:true};
+  let calls=0;const spy=async()=>{calls++;return new Response('{}')};
+  await assert.rejects(sendClickOrder(enabled,{id:'o',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1},{User_Name:'u',User_Pass:'p'},spy),/invalid_click_order_number/);
+  await assert.rejects(sendClickOrder(enabled,{id:'o',clientSerial:'CUSTOM-9',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1},{User_Name:'u',User_Pass:'p'},spy),/invalid_click_order_number/);
+  assert.equal(calls,0,'no setorder request is sent without an official merchant code');
 });

@@ -275,11 +275,15 @@ class _LiveDashboardState extends State<LiveDashboard> {
       counters['internal'],
       keys: [for (final s in internalChangeableStatuses) s.name],
     );
+    final allDisplay = _scopeTotals(
+      counters['display'] ?? counters['all'],
+      keys: allStoreDisplayKeys,
+    );
     // Three operational queues, each its own scope: the whole store book, the
     // internal (not-yet-accepted) queue, and the accepted delivery queue. The
     // «جميع طلبات المتجر» card IS the store-wide order book, so it is not
     // duplicated by a second card.
-    final storeCard = _allCard(all);
+    final storeCard = _allCard(all, summary: allDisplay);
     final internalCard = _scopeCard(
       title: 'الطلبات الداخلية',
       icon: Icons.inventory_2_outlined,
@@ -403,7 +407,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
     ),
   );
 
-  Widget _allCard(_ScopeTotals data) => _cardShell(
+  Widget _allCard(_ScopeTotals data, {_ScopeTotals? summary}) => _cardShell(
     onTap: () => _openBucket('all'),
     accent: true,
     child: Column(
@@ -431,7 +435,17 @@ class _LiveDashboardState extends State<LiveDashboard> {
         // and the amount only. The per-status breakdown (labels + colour dots)
         // stays available by tapping the card into its status grid, and on the
         // web, which is unchanged.
-        if (kIsWeb) ...[const SizedBox(height: 12), _cardSummary(data)],
+        // The store card's web summary ranks the ONE derived display vocabulary,
+        // so its mini-breakdown can never disagree with the store grid or the
+        // orders list. The count above stays the exact store total.
+        if (kIsWeb) ...[
+          const SizedBox(height: 12),
+          _cardSummary(
+            summary ?? data,
+            labelOf: (key) => displayStatusForKey(key).label,
+            colorOf: (key) => displayStatusForKey(key).color,
+          ),
+        ],
       ],
     ),
   );

@@ -34,6 +34,7 @@ bool bucketShowsShipping(String bucket) => bucket == 'delivery';
 ///   'shipping' -> shippingStatus (carrier vocabulary)
 ///   'dispatch' -> dispatch lifecycle (unshipped / sending / needs_review / sent)
 ///   'status'   -> internal OrderStatus
+///   'display'  -> the store-wide derived state («جميع طلبات المتجر»)
 class _StatusTile {
   const _StatusTile({
     required this.wire,
@@ -73,9 +74,10 @@ class LiveBucketStatusGrid extends StatefulWidget {
 
   /// Opens the orders list for this bucket. [state] is a [ShippingStatus] name
   /// for a 'shipping' tile, a dispatch lifecycle key for a 'dispatch' tile
-  /// (unshipped/sending/needs_review/sent) or an internal [OrderStatus] name.
-  /// [facet] names which server filter to apply so the two vocabularies are
-  /// never confused.
+  /// (unshipped/sending/needs_review/sent), a store-wide display key of
+  /// [allStoreDisplayKeys] for a 'display' tile, or an internal [OrderStatus]
+  /// name. [facet] names which server filter to apply so the two vocabularies
+  /// are never confused.
   final void Function(String bucket, String state, String facet) onOpenOrders;
   @override
   State<LiveBucketStatusGrid> createState() => _LiveBucketStatusGridState();
@@ -131,58 +133,88 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
           ),
       ];
     }
-    final bucket = Map<String, dynamic>.from(
-      counters[widget.bucket] as Map? ?? {},
+    if (widget.bucket == 'internal') {
+      final bucket = Map<String, dynamic>.from(
+        counters['internal'] as Map? ?? {},
+      );
+      // The internal section shows ONLY the internal store statuses (جديد، قيد
+      // المراجعة، قيد التجهيز، جاهز للتسليم، تم التسليم، ملغي). The carrier/dispatch
+      // states «تم الإرسال»/«قيد التوصيل»/«مرتجع» are driven by the delivery flow
+      // and live in the delivery section's «حالة الشحنة» facet, so they are never
+      // mixed into the internal grid on the phone or the web.
+      final tiles = [
+        for (final status in internalChangeableStatuses)
+          _StatusTile(
+            wire: status.name,
+            label: status.label,
+            icon: statusIcons[status.name] ?? Icons.circle_outlined,
+            color: status.color,
+            count: (bucket[status.name] as Map?)?['count'] as int? ?? 0,
+            facet: 'status',
+            note: status == OrderStatus.delivered
+                ? 'تأكيد محاسبي يدوي بعد مطابقة كشف الشركة'
+                : null,
+          ),
+      ];
+      // Web-only control tile: the orders whose shipment was CONFIRMED deleted at
+      // the delivery company. It is a separate monitoring view, so it is added to
+      // the internal section without joining the internal status total, and it
+      // never changes the order, its amounts or `deliveryAccepted`. Suspicions
+      // (needs_review) are shown as a reminder and are never counted as deletions.
+      if (kIsWeb) {
+        final control = Map<String, dynamic>.from(
+          counters['carrierDeletion'] as Map? ?? {},
+        );
+        final confirmed = (control['confirmed'] as Map?)?['count'] as int? ?? 0;
+        final review = (control['needs_review'] as Map?)?['count'] as int? ?? 0;
+        tiles.add(
+          _StatusTile(
+            wire: confirmed > 0 ? 'confirmed' : 'needs_review',
+            label: 'المحذوف',
+            icon: Icons.delete_sweep_outlined,
+            color: const Color(0xFF8A1F2B),
+            count: confirmed,
+            facet: 'deleted',
+            note: review > 0
+                ? '$review تحتاج تحقق'
+                : 'حذف مؤكد من شركة التوصيل',
+            enabled: confirmed > 0 || review > 0,
+          ),
+        );
+      }
+      return tiles;
+    }
+    // «جميع طلبات المتجر»: the ONE derived display vocabulary. An unsent order
+    // keeps its real internal status, a shipment the delivery company CONFIRMED
+    // shows the real carrier state, an unresolved send shows «تحتاج مراجعة
+    // الإرسال» and a confirmed shipment whose state has not been read yet shows
+    // «تم الإرسال — حالة الشحنة غير مؤكدة». Every tile is a facet of the server's
+    // `counters.display`, built by the SAME classifier the orders list filters and
+    // the status column use, so each tile's count is exactly the list it opens.
+    final display = Map<String, dynamic>.from(
+      counters['display'] as Map? ?? {},
     );
-    // The internal section shows ONLY the internal store statuses (جديد، قيد
-    // المراجعة، قيد التجهيز، جاهز للتسليم، تم التسليم، ملغي). The carrier/dispatch
-    // states «تم الإرسال» (dispatched)، «قيد التوصيل» (inTransit) and «مرتجع»
-    // (returned) are driven by the delivery flow and live in the delivery
-    // section's «حالة الشحنة» facet, so they are never mixed into the internal
-    // grid on the phone or the web.
-    final internal = widget.bucket == 'internal';
-    final statuses = internal
-        ? internalChangeableStatuses
-        : OrderStatus.values.toList();
-    final tiles = [
-      for (final status in statuses)
+    return <_StatusTile>[
+      for (final key in allStoreDisplayKeys)
         _StatusTile(
-          wire: status.name,
-          label: status.label,
-          icon: statusIcons[status.name] ?? Icons.circle_outlined,
-          color: status.color,
-          count: (bucket[status.name] as Map?)?['count'] as int? ?? 0,
-          facet: 'status',
-          note: internal && status == OrderStatus.delivered
-              ? 'تأكيد محاسبي يدوي بعد مطابقة كشف الشركة'
-              : null,
+          wire: key,
+          label: displayStatusForKey(key).label,
+          icon: _displayIcon(key),
+          color: displayStatusForKey(key).color,
+          count: (display[key] as Map?)?['count'] as int? ?? 0,
+          facet: 'display',
         ),
     ];
-    // Web-only control tile: the orders whose shipment was CONFIRMED deleted at
-    // the delivery company. It is a separate monitoring view, so it is added to
-    // the internal section without joining the internal status total, and it
-    // never changes the order, its amounts or `deliveryAccepted`. Suspicions
-    // (needs_review) are shown as a reminder and are never counted as deletions.
-    if (internal && kIsWeb) {
-      final control = Map<String, dynamic>.from(
-        counters['carrierDeletion'] as Map? ?? {},
-      );
-      final confirmed = (control['confirmed'] as Map?)?['count'] as int? ?? 0;
-      final review = (control['needs_review'] as Map?)?['count'] as int? ?? 0;
-      tiles.add(
-        _StatusTile(
-          wire: confirmed > 0 ? 'confirmed' : 'needs_review',
-          label: 'المحذوف',
-          icon: Icons.delete_sweep_outlined,
-          color: const Color(0xFF8A1F2B),
-          count: confirmed,
-          facet: 'deleted',
-          note: review > 0 ? '$review تحتاج تحقق' : 'حذف مؤكد من شركة التوصيل',
-          enabled: confirmed > 0 || review > 0,
-        ),
-      );
-    }
-    return tiles;
+  }
+
+  /// Icon for a store-wide display key: a carrier state reuses the carrier icon,
+  /// the unresolved send and the not-yet-read shipment get their own.
+  static IconData _displayIcon(String key) {
+    if (key == kDisplayReview) return Icons.report_gmailerrorred_outlined;
+    if (key == kDisplaySentUnknown) return Icons.mark_email_unread_outlined;
+    final carrier = carrierStateOfDisplayKey(key);
+    if (carrier != null) return _shippingIcon(carrier);
+    return statusIcons[key] ?? Icons.circle_outlined;
   }
 
   static IconData _shippingIcon(ShippingStatus status) => switch (status) {
@@ -320,7 +352,7 @@ class _LiveBucketStatusGridState extends State<LiveBucketStatusGrid> {
                     ? 'حالات شركة التوصيل الفعلية كما وردت من الشركة — لا تُخلط مع حالة الطلب الداخلية'
                     : widget.bucket == 'internal'
                     ? 'حالات داخلية فقط. «تم التسليم» تأكيد محاسبي يدوي بعد مطابقة كشف شركة التوصيل، ولا يتغيّر تلقائياً مع حالة الشحنة.'
-                    : 'اختر حالة داخلية لعرض الطلبات المطابقة',
+                    : 'حالة واحدة لكل طلب: حالته الداخلية إن لم تُرسل، أو حالة شحنتها الفعلية إن أكّدت الشركة استلامها.',
                 style: const TextStyle(color: VColors.muted),
               ),
               const SizedBox(height: 6),
@@ -527,12 +559,17 @@ class LiveOrdersPage extends StatelessWidget {
     this.shippingStatus,
     this.dispatch,
     this.deletion,
+    this.display,
   });
   final SessionPolicy policy;
   final String bucket;
   final String? status;
   final String? shippingStatus;
   final String? dispatch;
+
+  /// The store-wide derived state («جميع طلبات المتجر»), one key of
+  /// [allStoreDisplayKeys]. Set by the all-store grid's tiles.
+  final String? display;
 
   /// Carrier-deletion monitoring scope ('confirmed' or 'needs_review'), opening
   /// the control list from the internal section's «المحذوف» tile. Null keeps the
@@ -548,6 +585,7 @@ class LiveOrdersPage extends StatelessWidget {
       shippingStatus: shippingStatus,
       dispatch: dispatch,
       deletion: deletion,
+      display: display,
     ),
   );
 }

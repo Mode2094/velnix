@@ -31,22 +31,41 @@ function getOrderBodyByUserId(orderRef,clientCode) {
 }
 const CLICK_AMBIGUOUS_CREATE_MESSAGE="The cast to value type 'System.Int64' failed";
 // The value sent as Click's `Client_Serial` — the field Click's own portal
-// labels «كود التاجر» (English: Reference no). Velnix fills it with the
-// sequential order number (e.g. `VNX-000001`): it is unique per shipment, it is
-// short enough that Click never truncates it (its 25-character storage limit is
-// documented in CLICK_CLIENT_SERIAL_MAX), so the code stored at Click always
-// equals the one Velnix displays. It must not be derived from the Firestore
-// document id and must not be confused with the Click User_ID/client code
-// (number 1603), which lives in the company settings. A caller that supplies
-// its own `clientSerial` still wins.
-function clickClientSerial(value,orderNumber,orderId){
-  const supplied=typeof value==='string'&&value.trim()?value.trim():'';
-  const sequence=typeof orderNumber==='string'&&orderNumber.trim()?orderNumber.trim():'';
-  const raw=supplied||sequence||`VNX-${orderId}`;
+// labels «كود التاجر» (English: Reference no). The ONE authoritative source for
+// a NEW shipment is Velnix's official sequential order number (`VNX-000485`,
+// identical to the printed barcode). It is unique per order and short enough
+// that Click never truncates it (its 25-character storage limit is recorded in
+// CLICK_CLIENT_SERIAL_MAX), so the code Click stores always equals the one
+// Velnix displays.
+//
+// It is NEVER derived from the Firestore document id or from a custom document
+// `clientSerial`: those two were exactly how a non-matching «كود التاجر» leaked
+// into Click (the legacy `VNX-<docId>` value). A missing or malformed official
+// number STOPS the send instead of inventing a reference. It must not be
+// confused with the Click User_ID/client code (e.g. 1603), which lives in the
+// company settings.
+const CLICK_ORDER_NUMBER_RE=/^VNX-[0-9]{6,}$/;
+function clickClientSerial(orderNumber){
+  const value=typeof orderNumber==='string'?orderNumber.trim():'';
+  if(!CLICK_ORDER_NUMBER_RE.test(value))throw Error('invalid_click_order_number');
   // Click stores only 25 characters. Silently truncating can merge two
   // different references, so an overlong value is refused.
-  if(raw.length>CLICK_CLIENT_SERIAL_MAX)throw Error('invalid_click_client_serial');
-  return raw;
+  if(value.length>CLICK_CLIENT_SERIAL_MAX)throw Error('invalid_click_client_serial');
+  return value;
+}
+// The ONE reference of a send. An order that already carries `clickOrderRef`
+// (an in-flight or legacy shipment) keeps that exact value — it is never
+// rewritten and never re-sent under a different code. A new order uses its
+// official sequential number. The returned value is BOTH what is sent as
+// `Client_Serial` and what is persisted as `clickOrderRef`, so the read-only
+// getorder always looks up the reference of that same send.
+function clickReference(order){
+  const stored=typeof order?.clickOrderRef==='string'?order.clickOrderRef.trim():'';
+  if(stored){
+    if(stored.length>CLICK_CLIENT_SERIAL_MAX)throw Error('invalid_click_order_ref');
+    return stored;
+  }
+  return clickClientSerial(order?.orderNumber);
 }
 function clickText(value,max,error){
   const out=typeof value==='string'?value.trim():'';
@@ -79,7 +98,7 @@ function setOrderBody(order,credentials) {
   return {
     User_Name:credentials.User_Name,
     User_Pass:credentials.User_Pass,
-    Client_Serial:clickClientSerial(order.clientSerial,order.orderNumber,order.id),
+    Client_Serial:clickReference(order),
     Reciver_Name:clickText(order.customer,120,'invalid_click_receiver_name'),
     Reciver_Phone:clickPhone(order.phone),
     Reciver_Address:address,
@@ -200,4 +219,4 @@ async function sendClickOrder(company,order,credentials,transport=fetch){
   }
   const e=new Error('click_send_rejected');e.code='click_send_rejected';e.httpStatus=response.status;e.vendorMessage=result.message||null;throw e;
 }
-module.exports={CLICK_PROVIDER,CLICK_BASE,CLICK_CLIENT_SERIAL_MAX,CLICK_SETORDER_FIELDS,assertClickUrl,getOrderBody,getOrderBodyByUserId,clickClientSerial,setOrderBody,classifySetOrderResponse,isAmbiguousSetOrderOutcome,clickOrderIdFromSetOrderResponse,exerciseGetOrderRequest,readClickOrder,sendClickOrder,clickDelivery};
+module.exports={CLICK_PROVIDER,CLICK_BASE,CLICK_CLIENT_SERIAL_MAX,CLICK_ORDER_NUMBER_RE,CLICK_SETORDER_FIELDS,assertClickUrl,getOrderBody,getOrderBodyByUserId,clickClientSerial,clickReference,setOrderBody,classifySetOrderResponse,isAmbiguousSetOrderOutcome,clickOrderIdFromSetOrderResponse,exerciseGetOrderRequest,readClickOrder,sendClickOrder,clickDelivery};

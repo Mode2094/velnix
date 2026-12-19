@@ -146,6 +146,176 @@ Color shippingStatusColor(ShippingStatus? status) => switch (status) {
   return (label: carrier.label, color: shippingStatusColor(carrier));
 }
 
+/// The ONE derived operational state of «جميع طلبات المتجر» (the store-wide
+/// scope). It is a DERIVED view — it never writes or re-labels the order's own
+/// `status`/`internalStatus`, which stay available in the details and the
+/// administrative actions — and it names which vocabulary the key belongs to so
+/// the internal workflow and the delivery-company states are never read as one.
+class DisplayStatus {
+  const DisplayStatus(
+    this.key,
+    this.label,
+    this.color,
+    this.kind, {
+    this.stale = false,
+  });
+  final String key;
+  final String label;
+  final Color color;
+
+  /// 'internal' | 'carrier' | 'dispatch' | 'unknown'
+  final String kind;
+
+  /// The carrier state is the LAST CONFIRMED one and the newest read failed.
+  final bool stale;
+  bool get isCarrier => kind == 'carrier';
+}
+
+const kDisplayReview = 'review_dispatch';
+const kDisplaySentUnknown = 'sent_unknown';
+
+/// Namespaces every carrier (delivery-company) state. The internal vocabulary
+/// and the carrier vocabulary legitimately share names («تم التسليم»/«مرتجع»/
+/// «ملغي»), so without a prefix the two facts would collapse into ONE state and
+/// a carrier delivery would be counted as an internal accounting confirmation.
+const kCarrierDisplayPrefix = 'ship_';
+const displayReviewLabel = 'تحتاج مراجعة الإرسال';
+const displaySentUnknownLabel = 'تم الإرسال — حالة الشحنة غير مؤكدة';
+const displayStaleSuffix = ' • لم تُحدَّث';
+const displayCarrierSuffix = ' (شركة التوصيل)';
+const displayReviewColor = Color(0xFFB26A00);
+const displaySentUnknownColor = Color(0xFF6B7280);
+
+String carrierDisplayKey(Object? state) => '$kCarrierDisplayPrefix$state';
+
+ShippingStatus? carrierStateOfDisplayKey(String? key) {
+  if (key == null || !key.startsWith(kCarrierDisplayPrefix)) return null;
+  return ShippingStatus.parse(key.substring(kCarrierDisplayPrefix.length));
+}
+
+/// Every key the store-wide display vocabulary can produce, in a stable order:
+/// the unresolved send first, then the internal statuses, then the carrier
+/// states, then the explicit «sent but not confirmed yet» marker. It mirrors
+/// `functions/src/display_status.js` and is an exact partition — no key repeats.
+List<String> get allStoreDisplayKeys => [
+  kDisplayReview,
+  for (final s in OrderStatus.values) s.name,
+  for (final s in ShippingStatus.values) carrierDisplayKey(s.name),
+  kDisplaySentUnknown,
+];
+
+/// Label + colour + vocabulary of a display key. An unknown key is shown
+/// explicitly, never silently folded into a real status.
+DisplayStatus displayStatusForKey(String key, {bool stale = false}) {
+  final suffix = stale ? displayStaleSuffix : '';
+  if (key == kDisplayReview) {
+    return DisplayStatus(
+      key,
+      '$displayReviewLabel$suffix',
+      displayReviewColor,
+      'dispatch',
+      stale: stale,
+    );
+  }
+  if (key == kDisplaySentUnknown) {
+    return DisplayStatus(
+      key,
+      '$displaySentUnknownLabel$suffix',
+      displaySentUnknownColor,
+      'carrier',
+      stale: stale,
+    );
+  }
+  final carrier = carrierStateOfDisplayKey(key);
+  if (carrier != null) {
+    final base = carrier.label;
+    final clash = OrderStatus.values.any((s) => s.label == base);
+    return DisplayStatus(
+      key,
+      '${clash ? '$base$displayCarrierSuffix' : base}$suffix',
+      shippingStatusColor(carrier),
+      'carrier',
+      stale: stale,
+    );
+  }
+  final base = statusLabels[key] ?? key;
+  return DisplayStatus(
+    key,
+    '$base$suffix',
+    statusColors[key] ?? VColors.brand,
+    'internal',
+    stale: stale,
+  );
+}
+
+/// The store-wide display state of an order. Prefers the server's derived
+/// classifier (`order['displayState']`) so the status column, the filter and the
+/// counters can never disagree, and falls back to the SAME rule locally for demo
+/// and legacy payloads.
+DisplayStatus displayStatusFor(Map<String, dynamic> order) {
+  final key = displayKeyOf(order);
+  final serverKnown =
+      order['displayState'] != null &&
+      allStoreDisplayKeys.contains(order['displayState'].toString());
+  final stale =
+      order['displayStale'] == true ||
+      (!serverKnown && derivedDisplayStale(order));
+  return displayStatusForKey(key, stale: stale);
+}
+
+/// The store-wide display KEY of an order (the server's `displayState` when
+/// present, otherwise the same rule applied locally). Used by the list's own
+/// view filter so movement between cards stays exact, exactly like the server's
+/// `displayStateOf`.
+String displayKeyOf(Map<String, dynamic> order) {
+  final serverKey = order['displayState']?.toString();
+  if (serverKey != null && allStoreDisplayKeys.contains(serverKey)) {
+    return serverKey;
+  }
+  return derivedDisplayKey(order);
+}
+
+/// The label + colour of the order's «الحالة» cell in a given scope. In the
+/// store-wide «جميع طلبات المتجر» scope it is the ONE derived display state (so
+/// a confirmed Click shipment can never read the stale internal status); in the
+/// internal and delivery scopes it is the internal status, because the shipment
+/// state has its own «الشحنة» column there. Shared by the web grid, the phone
+/// card and their tests so every surface always agrees.
+({String label, Color color}) orderStatusCellFor(
+  String bucket,
+  Map<String, dynamic> order,
+) {
+  if (bucket != 'all') return internalStatusFor(order);
+  final display = displayStatusFor(order);
+  return (label: display.label, color: display.color);
+}
+
+/// Local mirror of `functions/src/display_status.js` `displayStateOf`.
+String derivedDisplayKey(Map<String, dynamic> order) {
+  if (order['dispatchState']?.toString() == 'needs_review') {
+    return kDisplayReview;
+  }
+  if (order['deliveryAccepted'] == true) {
+    final carrier = ShippingStatus.parse(order['shippingStatus']);
+    return carrier == null
+        ? kDisplaySentUnknown
+        : carrierDisplayKey(carrier.name);
+  }
+  final status = order['status']?.toString() ?? 'created';
+  return statusLabels.containsKey(status) ? status : 'created';
+}
+
+/// Local mirror of `functions/src/display_status.js` `displayStateIsStale`.
+bool derivedDisplayStale(Map<String, dynamic> order) {
+  if (order['deliveryAccepted'] != true) return false;
+  if (order['clickSyncUnverified'] == true) return true;
+  return const {
+    'retrying',
+    'failed',
+    'manual_review',
+  }.contains(order['clickSyncState']?.toString());
+}
+
 const eventLabels = {
   'created': 'إنشاء الطلب',
   'edited': 'تعديل بيانات الطلب',
@@ -1583,6 +1753,7 @@ class _LiveShellState extends State<LiveShell> with WidgetsBindingObserver {
                   shippingStatus: facet == 'shipping' ? state : null,
                   dispatch: facet == 'dispatch' ? state : null,
                   deletion: facet == 'deleted' ? state : null,
+                  display: facet == 'display' ? state : null,
                 ),
               ),
             ),
