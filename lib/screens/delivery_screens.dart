@@ -3,7 +3,6 @@ import '../core/theme.dart';
 import '../core/widgets.dart';
 import '../data/demo_store.dart';
 import '../models/entities.dart';
-import 'orders_screen.dart';
 
 class DeliveryCompaniesScreen extends StatelessWidget {
   const DeliveryCompaniesScreen({super.key});
@@ -158,7 +157,6 @@ class DeliveryCompaniesScreen extends StatelessWidget {
       0.0,
       (double n, OrderRecord o) => n + o.amount,
     );
-    final statuses = OrderStatus.values;
     return VPanel(
       padding: EdgeInsets.zero,
       child: Column(
@@ -287,110 +285,6 @@ class DeliveryCompaniesScreen extends StatelessWidget {
               ],
             ),
           ),
-          Container(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 15),
-            decoration: const BoxDecoration(
-              color: Color(0xFFFAFBFF),
-              borderRadius: BorderRadius.vertical(bottom: Radius.circular(22)),
-            ),
-            child: LayoutBuilder(
-              builder: (context, c) {
-                final cross = c.maxWidth >= 720 ? 3 : 2;
-                final tileWidth = (c.maxWidth - 8 * (cross - 1)) / cross;
-                return Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final s in statuses)
-                      SizedBox(
-                        width: tileWidth,
-                        child: Material(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                          child: InkWell(
-                            onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => CompanyOrderListScreen(
-                                  company: company,
-                                  status: s,
-                                ),
-                              ),
-                            ),
-                            borderRadius: BorderRadius.circular(12),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                                vertical: 12,
-                              ),
-                              decoration: BoxDecoration(
-                                border: Border.all(color: VColors.line),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Container(
-                                        width: 7,
-                                        height: 7,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: s.color,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 7),
-                                      Expanded(
-                                        child: Text(
-                                          s.label,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 11.5,
-                                            color: VColors.ink,
-                                          ),
-                                        ),
-                                      ),
-                                      Text(
-                                        '${companyOrders.where((o) => o.status == s).length}',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.w900,
-                                          color: s.color,
-                                          fontSize: 16,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  if (store.canSeeAmounts) ...[
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      jod(
-                                        companyOrders
-                                            .where((o) => o.status == s)
-                                            .fold<double>(
-                                              0.0,
-                                              (double n, OrderRecord o) =>
-                                                  n + o.amount,
-                                            ),
-                                      ),
-                                      style: const TextStyle(
-                                        fontSize: 11.5,
-                                        color: VColors.muted,
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-          ),
           if (store.can(AppPermission.manageCompanies))
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 2, 14, 13),
@@ -415,47 +309,6 @@ class DeliveryCompaniesScreen extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-/// A company-specific list; totals and navigation must not mix companies.
-class CompanyOrderListScreen extends StatelessWidget {
-  const CompanyOrderListScreen({
-    super.key,
-    required this.company,
-    required this.status,
-  });
-  final DeliveryCompany company;
-  final OrderStatus status;
-  @override
-  Widget build(BuildContext context) {
-    final orders = StoreScope.of(context).visibleOrders
-        .where((o) => o.companyId == company.id && o.status == status)
-        .toList();
-    return Scaffold(
-      appBar: AppBar(title: Text(company.name)),
-      body: SingleChildScrollView(
-        child: VScreen(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              VPageTitle(
-                title: status.label,
-                subtitle: '${orders.length} طلب لدى ${company.name}',
-              ),
-              if (orders.isEmpty)
-                const VPanel(child: VEmpty(title: 'لا توجد طلبات لهذه الحالة')),
-              ...orders.map(
-                (o) => Padding(
-                  padding: const EdgeInsets.only(bottom: 11),
-                  child: OrderTile(order: o),
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

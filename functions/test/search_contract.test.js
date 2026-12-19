@@ -39,6 +39,21 @@ test('uncertain dispatch has audited manager-only recovery',()=>{
   assert.doesNotMatch(section,/sendClickOrder\(/);
   assert.doesNotMatch(section,/createDeliveryShipment\(/);
 });
+test('delivery company management keeps its actions without duplicated status cards',()=>{
+  const admin=fs.readFileSync(path.join(__dirname,'../../lib/live/live_admin.dart'),'utf8');
+  const demo=fs.readFileSync(path.join(__dirname,'../../lib/screens/delivery_screens.dart'),'utf8');
+  const gateway=fs.readFileSync(path.join(__dirname,'../../lib/live/gateway.dart'),'utf8');
+  for(const ui of [admin,demo]){
+    assert.doesNotMatch(ui,/الطلبات حسب الحالة/);
+    assert.doesNotMatch(ui,/CompanyStatusCards/);
+    assert.doesNotMatch(ui,/CompanyOrderListScreen/);
+  }
+  // The removed cards were the only caller of the per-company status counts.
+  assert.doesNotMatch(gateway,/companyStats/);
+  // Management functions stay reachable from the live screen.
+  for(const label of ["'تعديل'","'أرشفة'","'استعادة الشركة'","'اختبار الاتصال'"])
+    assert.ok(admin.includes(`label: const Text(${label})`),label);
+});
 test('archiving does not stop incoming updates for previously sent shipments',()=>{
   const webhook=src.slice(src.indexOf('exports.deliveryWebhook='),src.indexOf('exports.reconcileDeliveryStatuses='));
   const polling=src.slice(src.indexOf('exports.reconcileDeliveryStatuses='),src.indexOf('exports.registerDevice='));

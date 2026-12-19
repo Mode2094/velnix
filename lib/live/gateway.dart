@@ -35,7 +35,6 @@ class VelnixGateway {
     'listNotices',
     'listAudit',
     'listSyncEvents',
-    'companyStats',
     'listBulkOperations',
     'getBulkOperation',
     'pageStats',
@@ -462,7 +461,6 @@ class VelnixGateway {
 
   void _invalidateOrderData() {
     invalidate('dashboard');
-    invalidate('companyStats');
     invalidate('orders');
     invalidate('search');
     invalidate('order');
@@ -538,26 +536,21 @@ class VelnixGateway {
     return result;
   }
 
-  Future<Map<String, dynamic>> companyStats(String id) =>
-      _cached('companyStats:$id', () => call('companyStats', {'id': id}));
   Future<List<Map<String, dynamic>>> companies() async =>
       directoryItems('listCompanies');
   Future<void> saveCompany(Map<String, dynamic> company) async {
     await call('saveCompany', company);
     invalidate('listCompanies');
-    invalidate('companyStats');
   }
 
   Future<void> archiveCompany(String id) async {
     await call('archiveCompany', {'id': id});
     invalidate('listCompanies');
-    invalidate('companyStats');
   }
 
   Future<void> restoreCompany(String id) async {
     await call('restoreCompany', {'id': id});
     invalidate('listCompanies');
-    invalidate('companyStats');
   }
 
   Future<Map<String, dynamic>> testCompany(String id) async {
