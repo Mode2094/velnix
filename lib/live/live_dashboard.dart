@@ -21,11 +21,7 @@ class LiveDashboard extends StatefulWidget {
   State<LiveDashboard> createState() => _LiveDashboardState();
 }
 
-typedef _ScopeTotals = ({
-  int count,
-  int amountMinor,
-  List<MapEntry<String, int>> ranked,
-});
+typedef _ScopeTotals = ({int count, int amountMinor});
 
 class _LiveDashboardState extends State<LiveDashboard> {
   late Future<Map<String, dynamic>> request;
@@ -218,16 +214,14 @@ class _LiveDashboardState extends State<LiveDashboard> {
     },
   );
 
-  _ScopeTotals _scopeTotals(dynamic source, {Iterable<String>? keys}) {
+  /// The COUNT and AMOUNT sum EVERY key the server returned for this facet, so
+  /// the card's number always equals the list its tap opens — even for a legacy
+  /// record whose `status` is a carrier value (e.g. `inTransit`) that the
+  /// internal vocabulary would otherwise silently drop. No per-status ranking is
+  /// kept here: the home cards show the title, the count and the amount only,
+  /// and the full breakdown lives on the status grid the card opens.
+  _ScopeTotals _scopeTotals(dynamic source) {
     final map = Map<String, dynamic>.from(source as Map? ?? {});
-    // The COUNT/AMOUNT sum EVERY key the server returned for this facet, so the
-    // card's number always equals the list its tap opens — even for a legacy
-    // record whose `status` is a carrier value (e.g. `inTransit`) the internal
-    // card would otherwise silently drop. The status VOCABULARY is still explicit
-    // for RANKING only, so the internal queue can never *rank* a carrier/dispatch
-    // state («تم الإرسال»، «قيد التوصيل»، «مرتجع») and the delivery queue can
-    // never rank an internal store status.
-    final order = (keys ?? statusLabels.keys).toList();
     var count = 0;
     var amountMinor = 0;
     for (final entry in map.entries) {
@@ -235,18 +229,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
       count += info['count'] as int? ?? 0;
       amountMinor += info['amountMinor'] as int? ?? 0;
     }
-    final ranked = <MapEntry<String, int>>[];
-    for (final status in order) {
-      final info = Map<String, dynamic>.from(map[status] as Map? ?? {});
-      final value = info['count'] as int? ?? 0;
-      if (value > 0) ranked.add(MapEntry(status, value));
-    }
-    ranked.sort((a, b) {
-      final byCount = b.value.compareTo(a.value);
-      if (byCount != 0) return byCount;
-      return order.indexOf(a.key).compareTo(order.indexOf(b.key));
-    });
-    return (count: count, amountMinor: amountMinor, ranked: ranked);
+    return (count: count, amountMinor: amountMinor);
   }
 
   void _openBucket(String bucket) {
@@ -261,29 +244,14 @@ class _LiveDashboardState extends State<LiveDashboard> {
 
   Widget _cards(Map<String, dynamic> counters, _ScopeTotals all) {
     final delivery = _scopeTotals(counters['delivery']);
-    // The delivery card's COUNT is the carrier-confirmed shipment total (the
-    // `delivery` facet: deliveryAccepted == true). Its summary ranks the REAL
-    // carrier states reported by the delivery company, never the internal store
-    // statuses.
-    final deliveryStates = _scopeTotals(
-      counters['shipping'],
-      keys: [for (final s in ShippingStatus.values) s.name],
-    );
-    // The internal card is the not-yet-accepted queue, ranked by the internal
-    // store statuses only.
-    final internal = _scopeTotals(
-      counters['internal'],
-      keys: [for (final s in internalChangeableStatuses) s.name],
-    );
-    final allDisplay = _scopeTotals(
-      counters['display'] ?? counters['all'],
-      keys: allStoreDisplayKeys,
-    );
+    // The internal card is the not-yet-accepted queue.
+    final internal = _scopeTotals(counters['internal']);
     // Three operational queues, each its own scope: the whole store book, the
     // internal (not-yet-accepted) queue, and the accepted delivery queue. The
     // «جميع طلبات المتجر» card IS the store-wide order book, so it is not
-    // duplicated by a second card.
-    final storeCard = _allCard(all, summary: allDisplay);
+    // duplicated by a second card. The per-status summary is no longer rendered
+    // under any card: the breakdown is one tap away on the status grid.
+    final storeCard = _allCard(all);
     final internalCard = _scopeCard(
       title: 'الطلبات الداخلية',
       icon: Icons.inventory_2_outlined,
@@ -295,9 +263,6 @@ class _LiveDashboardState extends State<LiveDashboard> {
       icon: Icons.local_shipping_outlined,
       data: delivery,
       bucket: 'delivery',
-      summary: deliveryStates,
-      labelOf: (key) => ShippingStatus.parse(key)?.label ?? key,
-      colorOf: (key) => shippingStatusColor(ShippingStatus.parse(key)),
     );
     final storesCard = _storesCard();
     final cards = [storeCard, internalCard, deliveryCard, storesCard];
@@ -333,31 +298,24 @@ class _LiveDashboardState extends State<LiveDashboard> {
     color: VColors.ink,
   );
 
-  /// Android reduces the card height after dropping the per-status summary:
-  /// a two-line title block, the count and the optional amount. The web keeps
-  /// its original metrics.
-  static const _cardMinHeight = kIsWeb ? 148.0 : 128.0;
-  static const _cardPadding = kIsWeb ? 16.0 : 14.0;
-  static const _gapAfterTitle = kIsWeb ? 14.0 : 12.0;
-  static const _gapBeforeAmount = kIsWeb ? 7.0 : 6.0;
+  /// Every home card is one compact shell on web and Android alike: the icon,
+  /// the FULL title, the count and the optional amount. The per-status summary
+  /// (labels + colour dots) is gone, so the cards are shorter and never leave an
+  /// empty line behind. The full breakdown stays one tap away on the status grid.
+  static const _cardMinHeight = 128.0;
+  static const _cardPadding = 14.0;
+  static const _gapAfterTitle = 12.0;
+  static const _gapBeforeAmount = 6.0;
 
-  /// Android shows the FULL card title (no `...` truncation) on up to two
-  /// lines, inside a fixed-height block so every card keeps the same height.
-  /// The web keeps its single-line ellipsis so its four-up row never grows.
-  Widget _titleBlock(String title) => kIsWeb
-      ? Text(
-          title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: _cardTitleStyle,
-        )
-      : SizedBox(
-          height: 36,
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Text(title, maxLines: 2, style: _cardTitleStyle),
-          ),
-        );
+  /// The FULL card title on up to two lines (no `...` truncation), inside a
+  /// fixed-height block so every card keeps the same height on web and Android.
+  Widget _titleBlock(String title) => SizedBox(
+    height: 36,
+    child: Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Text(title, maxLines: 2, style: _cardTitleStyle),
+    ),
+  );
   static const _cardCountStyle = TextStyle(
     fontSize: 26,
     fontWeight: FontWeight.w900,
@@ -373,11 +331,6 @@ class _LiveDashboardState extends State<LiveDashboard> {
     fontSize: 13,
     fontWeight: FontWeight.w700,
     color: VColors.brand,
-  );
-  static const _cardSummaryStyle = TextStyle(
-    fontSize: 11.5,
-    fontWeight: FontWeight.w700,
-    color: VColors.muted,
   );
   static const _cardMutedStyle = TextStyle(
     fontSize: 11.5,
@@ -407,7 +360,7 @@ class _LiveDashboardState extends State<LiveDashboard> {
     ),
   );
 
-  Widget _allCard(_ScopeTotals data, {_ScopeTotals? summary}) => _cardShell(
+  Widget _allCard(_ScopeTotals data) => _cardShell(
     onTap: () => _openBucket('all'),
     accent: true,
     child: Column(
@@ -431,21 +384,9 @@ class _LiveDashboardState extends State<LiveDashboard> {
           const SizedBox(height: _gapBeforeAmount),
           Text(displayAmount(data.amountMinor / 1000), style: _cardAmountStyle),
         ],
-        // Android-only simplification: the home cards show the title, the count
-        // and the amount only. The per-status breakdown (labels + colour dots)
-        // stays available by tapping the card into its status grid, and on the
-        // web, which is unchanged.
-        // The store card's web summary ranks the ONE derived display vocabulary,
-        // so its mini-breakdown can never disagree with the store grid or the
-        // orders list. The count above stays the exact store total.
-        if (kIsWeb) ...[
-          const SizedBox(height: 12),
-          _cardSummary(
-            summary ?? data,
-            labelOf: (key) => displayStatusForKey(key).label,
-            colorOf: (key) => displayStatusForKey(key).color,
-          ),
-        ],
+        // The home cards show the title, the count and the amount only. The
+        // per-status breakdown (labels + colour dots) is gone on every platform;
+        // it stays available by tapping the card into its status grid.
       ],
     ),
   );
@@ -474,9 +415,6 @@ class _LiveDashboardState extends State<LiveDashboard> {
     required IconData icon,
     required _ScopeTotals data,
     required String bucket,
-    _ScopeTotals? summary,
-    String Function(String key)? labelOf,
-    Color Function(String key)? colorOf,
     VoidCallback? onOpen,
   }) => _cardShell(
     onTap: onOpen ?? () => _openBucket(bucket),
@@ -502,13 +440,8 @@ class _LiveDashboardState extends State<LiveDashboard> {
             style: _cardAmountStyle,
           ),
         ],
-        // Android-only simplification: no per-status mini-details under the
-        // card. The full breakdown is one tap away in the status grid. The web
-        // keeps its compact status summary.
-        if (kIsWeb) ...[
-          const SizedBox(height: 12),
-          _cardSummary(summary ?? data, labelOf: labelOf, colorOf: colorOf),
-        ],
+        // No per-status mini-details under the card: the full breakdown is one
+        // tap away in the status grid.
       ],
     ),
   );
@@ -542,48 +475,6 @@ class _LiveDashboardState extends State<LiveDashboard> {
       ),
     ),
   );
-
-  /// Concise, non-crowded summary for a dashboard card: the two busiest
-  /// statuses, or a clear empty note. The full breakdown lives on the status
-  /// grid opened by tapping the card. [labelOf]/[colorOf] override the default
-  /// internal-status vocabulary so the delivery card can render the carrier
-  /// states instead.
-  Widget _cardSummary(
-    _ScopeTotals data, {
-    String Function(String key)? labelOf,
-    Color Function(String key)? colorOf,
-  }) {
-    if (data.ranked.isEmpty) {
-      return const Text('لا توجد طلبات في هذا النطاق.', style: _cardMutedStyle);
-    }
-    final label = labelOf ?? (key) => statusLabels[key] ?? key;
-    final color = colorOf ?? (key) => statusColors[key] ?? VColors.brand;
-    final top = data.ranked.take(2).toList();
-    return Row(
-      children: [
-        for (final entry in top) ...[
-          Container(
-            width: 7,
-            height: 7,
-            margin: const EdgeInsetsDirectional.only(end: 5),
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: color(entry.key),
-            ),
-          ),
-          Flexible(
-            child: Text(
-              '${label(entry.key)}: ${entry.value}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: _cardSummaryStyle,
-            ),
-          ),
-          if (entry != top.last) const SizedBox(width: 10),
-        ],
-      ],
-    );
-  }
 
   Widget _skeleton() => LiveContent(
     child: Column(
