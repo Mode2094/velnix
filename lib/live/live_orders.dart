@@ -51,8 +51,10 @@ class LiveOrders extends StatefulWidget {
 
   /// The store-wide derived state («جميع طلبات المتجر»), one key of
   /// [allStoreDisplayKeys]. Set only by the all-store status grid's tiles; it is
-  /// the SAME classifier the status column and the counters use, so the list
-  /// opened from a tile holds exactly the orders the tile counted.
+  /// the SAME classifier the counters use, so the list opened from a tile holds
+  /// exactly the orders the tile counted. A carrier key (set by a carrier tile)
+  /// stays selectable in the «الحالة» dropdown even though the default list
+  /// offers internal statuses only, so the active filter is never dropped.
   final String? display;
   final String? companyId;
   final Map<String, dynamic> initialFilters;
@@ -1192,12 +1194,24 @@ class _LiveOrdersState extends State<LiveOrders> {
             },
           );
           final shipping = _shippingScope;
-          // «جميع طلبات المتجر» uses the ONE store-wide display vocabulary: an
-          // unsent order keeps its internal status, a confirmed shipment shows
-          // the real carrier state, and the unresolved/not-yet-read shipment
-          // states are their own entries. This is the same classifier the tiles,
-          // the counters and the status column use, so the list matches its tile.
+          // «جميع طلبات المتجر» lists the SAME classifier the status column and
+          // the counters use — the unresolved send, the internal statuses and the
+          // explicit «sent but not confirmed yet» marker — but WITHOUT the carrier
+          // states: the carrier (delivery-company) states live only in «حالة
+          // الشحنة», so they are never repeated here. An incoming carrier display
+          // key (set by a bucket-status tile) stays selectable so the active
+          // filter is never silently dropped.
           final storeWide = bucket == 'all';
+          final storeItems = <String, String>{
+            for (final key in storeStatusFilterKeys)
+              key: displayStatusForKey(key).label,
+          };
+          if (storeWide) {
+            final active = filters['display']?.toString();
+            if (active != null && !storeItems.containsKey(active)) {
+              storeItems[active] = displayStatusForKey(active).label;
+            }
+          }
           final b = DropdownButtonFormField<String>(
             isExpanded: true,
             initialValue:
@@ -1230,11 +1244,8 @@ class _LiveOrdersState extends State<LiveOrders> {
                   (s) => DropdownMenuItem(value: s.name, child: Text(s.label)),
                 )
               else if (storeWide)
-                for (final key in allStoreDisplayKeys)
-                  DropdownMenuItem(
-                    value: key,
-                    child: Text(displayStatusForKey(key).label),
-                  )
+                for (final e in storeItems.entries)
+                  DropdownMenuItem(value: e.key, child: Text(e.value))
               else
                 // «حالة الطلب» is the INTERNAL store vocabulary in the internal
                 // scope. The carrier states are driven by the delivery company
@@ -2327,12 +2338,12 @@ class _LiveOrdersState extends State<LiveOrders> {
   Widget _orderCard(Map<String, dynamic> o) {
     final id = o['id'].toString();
     final isSelected = selected.contains(id);
-    // In the store-wide «جميع طلبات المتجر» view the chip is the order's ONE
-    // derived display state: its real internal status while unsent, or the real
-    // carrier state once the delivery company confirmed the shipment. The other
-    // buckets keep the internal status chip (the carrier states have their own
-    // column there).
-    final cell = orderStatusCellFor(bucket, o);
+    // The chip is the order's INTERNAL store status in EVERY scope — including
+    // the store-wide «جميع طلبات المتجر» view. The carrier (delivery-company)
+    // state is a separate fact shown next to it (its own «الشحنة» cell on the
+    // web grid, its own line in the details here), never substituted for the
+    // status, so the chip always matches the «الحالة» filter.
+    final cell = orderStatusCellFor(o);
     final color = cell.color;
     final scope = o['companyId'] != null ? 'شركة توصيل' : 'غير مسندة';
     final created = o['createdAt'] != null
@@ -5370,8 +5381,17 @@ class _LiveOrderFormState extends State<LiveOrderForm> {
     }
   }
 
-  String _label(String key) =>
-      '${names[key]}${['extraPhone', 'note', 'address'].contains(key) ? ' (اختياري)' : ' *'}';
+  /// A field is optional only when it truly is: the detailed address is
+  /// required on a NEW order so the Click shipment always carries a complete
+  /// location (never just «محافظة - منطقة»), while a legacy order stays editable
+  /// without forcing the employee to invent one.
+  String _label(String key) {
+    final optional =
+        key == 'extraPhone' ||
+        key == 'note' ||
+        (key == 'address' && widget.initial != null);
+    return '${names[key]}${optional ? ' (اختياري)' : ' *'}';
+  }
 
   /// Order type, electronic page and delivery company selectors. These three
   /// drive the server contract, so they are shown before the free-text fields.
@@ -5867,11 +5887,12 @@ class _LiveOrderFormState extends State<LiveOrderForm> {
                                       ? 2
                                       : 1,
                                   validator: (v) {
-                                    if (![
-                                          'note',
-                                          'extraPhone',
-                                          'address',
-                                        ].contains(entry.key) &&
+                                    final optional =
+                                        entry.key == 'note' ||
+                                        entry.key == 'extraPhone' ||
+                                        (entry.key == 'address' &&
+                                            widget.initial != null);
+                                    if (!optional &&
                                         (v == null || v.trim().isEmpty)) {
                                       return 'الحقل مطلوب';
                                     }

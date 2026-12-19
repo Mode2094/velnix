@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:velnix/live/live_app.dart';
+import 'package:velnix/models/entities.dart';
+import 'package:velnix/models/shipping_status.dart';
 
 void main() {
   // Guards the exact client-reference order of the web orders grid (RTL: the
@@ -113,10 +115,11 @@ void main() {
     });
   });
 
-  // The store-wide «جميع طلبات المتجر» scope shows the ONE derived display
-  // state; the internal and delivery scopes keep the internal «الحالة» because
-  // the shipment state has its own «الشحنة» column there.
-  group('the status cell depends on the scope', () {
+  // The «الحالة» cell is the internal store status in EVERY scope, including the
+  // store-wide «جميع طلبات المتجر» view: the shipment state keeps its own
+  // «الشحنة» column, so the cell never duplicates it and always matches the
+  // «الحالة» filter vocabulary.
+  group('the status cell is the internal status in every scope', () {
     final confirmedClick = {
       'status': 'preparing',
       'internalStatus': 'preparing',
@@ -125,27 +128,45 @@ void main() {
       'shippingStatus': 'awaitingPickup',
     };
 
-    test('the store-wide scope shows the real carrier state', () {
-      final cell = orderStatusCellFor('all', confirmedClick);
-      expect(cell.label, 'قيد انتظار الموافقة');
-      expect(cell.label, isNot('قيد التجهيز'));
-    });
+    test(
+      'a confirmed Click shipment keeps the internal status, not the carrier '
+      'state',
+      () {
+        final cell = orderStatusCellFor(confirmedClick);
+        expect(cell.label, 'قيد التجهيز');
+        expect(cell.label, isNot('قيد انتظار الموافقة'));
+        // The carrier state stays visible through its own «الشحنة» accessor.
+        expect(shippingStatusFor(confirmedClick)?.label, 'قيد انتظار الموافقة');
+      },
+    );
 
-    test('the internal and delivery scopes keep the internal status', () {
-      expect(
-        orderStatusCellFor('internal', confirmedClick).label,
-        'قيد التجهيز',
-      );
-      expect(
-        orderStatusCellFor('delivery', confirmedClick).label,
-        'قيد التجهيز',
-      );
+    test('an unsent order keeps its internal status', () {
+      expect(orderStatusCellFor({'status': 'preparing'}).label, 'قيد التجهيز');
     });
+  });
 
-    test('an unsent order keeps its internal status in every scope', () {
-      final unsent = {'status': 'preparing'};
-      expect(orderStatusCellFor('all', unsent).label, 'قيد التجهيز');
-      expect(orderStatusCellFor('internal', unsent).label, 'قيد التجهيز');
-    });
+  // Regression for the store-wide «الحالة» filter: it must offer the internal
+  // store statuses (plus the two dispatch markers) and NEVER the carrier states,
+  // which own the separate «حالة الشحنة» facet. Listing a carrier state here is
+  // what duplicated «تم التسليم»/«ملغي»/«مرتجع» as «… (شركة التوصيل)».
+  test('the store-wide «الحالة» filter lists internal statuses only', () {
+    final keys = storeStatusFilterKeys;
+    expect(keys, contains(kDisplayReview));
+    expect(keys, contains(kDisplaySentUnknown));
+    for (final s in OrderStatus.values) {
+      expect(keys, contains(s.name));
+    }
+    for (final key in keys) {
+      expect(
+        key.startsWith(kCarrierDisplayPrefix),
+        isFalse,
+        reason: 'a carrier state must never appear in the «الحالة» filter',
+      );
+    }
+    // No duplicate label in the closed list (the «عجقة» the store reported).
+    final labels = [for (final key in keys) displayStatusForKey(key).label];
+    expect(labels.toSet().length, labels.length);
+    // The carrier vocabulary stays available in «حالة الشحنة».
+    expect(ShippingStatus.values.length, greaterThan(0));
   });
 }

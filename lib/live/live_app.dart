@@ -204,6 +204,23 @@ List<String> get allStoreDisplayKeys => [
   kDisplaySentUnknown,
 ];
 
+/// The store-wide «الحالة» FILTER vocabulary: the unresolved send, the internal
+/// store statuses and the explicit «sent but not confirmed yet» marker. The
+/// carrier (delivery-company) states are deliberately NOT listed here: they own
+/// the separate «حالة الشحنة» facet, and listing them here too duplicated every
+/// carrier state and repeated the internal «تم التسليم»/«ملغي»/«مرتجع» a second
+/// time as «… (شركة التوصيل)» — the «عجقة» the store complained about.
+///
+/// The «الحالة» cell shows the internal order status in EVERY scope (the
+/// shipment state has its own «الشحنة» cell), so the filter and the cell speak
+/// the SAME vocabulary and a carrier state is chosen through «حالة الشحنة»
+/// alone. [allStoreDisplayKeys] is still the tile/counter vocabulary.
+List<String> get storeStatusFilterKeys => [
+  kDisplayReview,
+  for (final s in OrderStatus.values) s.name,
+  kDisplaySentUnknown,
+];
+
 /// Label + colour + vocabulary of a display key. An unknown key is shown
 /// explicitly, never silently folded into a real status.
 DisplayStatus displayStatusForKey(String key, {bool stale = false}) {
@@ -275,20 +292,13 @@ String displayKeyOf(Map<String, dynamic> order) {
   return derivedDisplayKey(order);
 }
 
-/// The label + colour of the order's «الحالة» cell in a given scope. In the
-/// store-wide «جميع طلبات المتجر» scope it is the ONE derived display state (so
-/// a confirmed Click shipment can never read the stale internal status); in the
-/// internal and delivery scopes it is the internal status, because the shipment
-/// state has its own «الشحنة» column there. Shared by the web grid, the phone
-/// card and their tests so every surface always agrees.
-({String label, Color color}) orderStatusCellFor(
-  String bucket,
-  Map<String, dynamic> order,
-) {
-  if (bucket != 'all') return internalStatusFor(order);
-  final display = displayStatusFor(order);
-  return (label: display.label, color: display.color);
-}
+/// The label + colour of the order's «الحالة» cell. It is ALWAYS the internal
+/// store status in EVERY scope — a confirmed Click shipment must never replace
+/// it, because the carrier state has its own «الشحنة» cell (and the derived
+/// [displayStatusFor] stays the tile/counter vocabulary). Sharing one helper
+/// keeps the web grid, the phone card and their tests in exact agreement.
+({String label, Color color}) orderStatusCellFor(Map<String, dynamic> order) =>
+    internalStatusFor(order);
 
 /// Local mirror of `functions/src/display_status.js` `displayStateOf`.
 String derivedDisplayKey(Map<String, dynamic> order) {

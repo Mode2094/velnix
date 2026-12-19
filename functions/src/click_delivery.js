@@ -77,6 +77,65 @@ function clickPhone(value){
   if(!/^[0-9]{9,15}$/.test(digits))throw Error('invalid_click_receiver_phone');
   return digits;
 }
+// One clean part of the free-text Click address: no zero-width/tatweel noise, no
+// run-on punctuation and no doubled spaces. Click stores a SINGLE address string
+// that must carry the whole location (governorate + area + street/landmark), so
+// the parts are joined with " - " after cleaning.
+function clickAddressPart(value){
+  return String(value??'')
+    .replace(/[\u200b-\u200f\u00a0\u0640]/g,' ')
+    .replace(/[\u064b-\u0652]/g,'')
+    .replace(/[.,;:_/\\|]+/g,' ')
+    .replace(/\s*-\s*/g,' ')
+    .replace(/\s+/g,' ')
+    .trim();
+}
+function clickAddressTokens(value){
+  return clickAddressPart(value).split(' ').filter(Boolean);
+}
+// Compares two address tokens ignoring the Arabic orthography variance the
+// provider's own lists show (hamza/alef forms, ta-marbuta vs ha, ya forms and a
+// leading definite article), so a repeated governorate is still recognised when
+// it is written slightly differently (e.g. «إربد» inside «اربد....بني كنانه»).
+function clickAddressTokenKey(token){
+  return token
+    .replace(/[\u0622\u0623\u0625]/g,'\u0627')
+    .replace(/\u0649/g,'\u064a')
+    .replace(/\u0629/g,'\u0647')
+    .replace(/^\u0627\u0644/,'')
+    .toLowerCase();
+}
+// The address actually sent to Click. The employees type the area as free text
+// and often repeat the governorate inside it (and add run-on dots), so a raw
+// `city - area - address` join produced duplicated, messy text — exactly the
+// «العنوان» column the store reported as incomplete. This composer never
+// invents text and never drops a part that carries new information: it only
+// removes a leading repetition of an earlier part and drops a part that is
+// entirely a duplicate of an earlier one.
+function composeClickAddress(city,area,address){
+  const stripLeading=(part,lead)=>{
+    if(!part||!lead)return part;
+    const leadKeys=clickAddressTokens(lead).map(clickAddressTokenKey);
+    const tokens=clickAddressTokens(part);
+    let i=0;
+    while(i<leadKeys.length&&i<tokens.length&&clickAddressTokenKey(tokens[i])===leadKeys[i])i++;
+    return i===0?part:tokens.slice(i).join(' ');
+  };
+  const cityPart=clickAddressPart(city);
+  // The area often opens with the governorate again; the street often opens with
+  // the area again. Strip that repetition so the governorate/area is stated once.
+  const areaPart=stripLeading(clickAddressPart(area),cityPart);
+  const streetPart=stripLeading(clickAddressPart(address),areaPart||cityPart);
+  const parts=[],seen=new Set();
+  for(const part of [cityPart,areaPart,streetPart]){
+    if(!part)continue;
+    const key=clickAddressTokens(part).map(clickAddressTokenKey).join(' ');
+    if(seen.has(key))continue;
+    seen.add(key);
+    parts.push(part);
+  }
+  return parts.join(' - ');
+}
 function clickAmount(amountMinor){
   if(!Number.isSafeInteger(amountMinor)||amountMinor<0)throw Error('invalid_click_amount');
   // Velnix stores JOD in fils. Send a clean 3-decimal JOD number; no fees are
@@ -93,7 +152,7 @@ function setOrderBody(order,credentials) {
   if(!Number.isSafeInteger(quantity)||quantity<1||quantity>10000)throw Error('invalid_click_quantity');
   const amountMinor=Number(order.amountMinor);
   if(!Number.isSafeInteger(amountMinor)||amountMinor<0)throw Error('invalid_click_amount');
-  const address=[order.city,order.area,order.address].map(v=>typeof v==='string'?v.trim():'').filter(Boolean).join(' - ');
+  const address=composeClickAddress(order.city,order.area,order.address);
   if(!address)throw Error('invalid_click_receiver_address');
   return {
     User_Name:credentials.User_Name,

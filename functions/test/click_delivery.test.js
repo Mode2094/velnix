@@ -64,6 +64,27 @@ test('setorder emits exactly the twelve supplied fields and puts the official or
   assert.equal(body.Is_Ord_Exchange,false);
   assert.equal(body.Open_Shippment,false);
 });
+test('the Click address is sent complete, deduplicated and free of run-on punctuation',()=>{
+  const creds={User_Name:'u',User_Pass:'p'};
+  const base={id:'x',customer:'c',phone:'0779557077',description:'d',quantity:1,amountMinor:1000,orderNumber:'VNX-000485'};
+  const address=o=>setOrderBody({...base,...o},creds).Reciver_Address;
+  // The governorate repeated inside a free-text area is stated once.
+  assert.equal(address({city:'الزرقاء',area:'الزرقاء جبل الأمير حسن'}),'الزرقاء - جبل الأمير حسن');
+  // Run-on dots are collapsed AND the slightly-different governorate spelling is
+  // still recognised as a repetition (hamza/alef variance).
+  assert.equal(address({city:'إربد',area:'اربد....بني كنانه'}),'إربد - بني كنانه');
+  // A landmark-only area still carries the governorate first (never empty).
+  assert.equal(address({city:'المفرق',area:'الخالدية'}),'المفرق - الخالدية');
+  // The detailed street is appended after the area, and never lost.
+  assert.equal(address({city:'عمان',area:'وسط',address:'شارع اختبار'}),'عمان - وسط - شارع اختبار');
+  // A street that repeats the area is de-duplicated, not dropped.
+  assert.equal(address({city:'عمان',area:'وسط',address:'وسط المدينة'}),'عمان - وسط - المدينة');
+  // A repeated province is never emitted twice even when the area equals it.
+  assert.equal(address({city:'الكرك',area:'الكرك'}),'الكرك');
+  // An empty location is still refused — the address is never blank.
+  assert.throws(()=>setOrderBody({...base,city:'',area:'',address:''},creds),/invalid_click_receiver_address/);
+  assert.throws(()=>setOrderBody({...base,city:'  ',area:'',address:' '},creds),/invalid_click_receiver_address/);
+});
 test('a custom clientSerial and the Firestore id are never sources of Client_Serial',()=>{
   const creds={User_Name:'u',User_Pass:'p'};
   const base={id:'0aBcDeFgHiJkLmNoPqRs',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1000};

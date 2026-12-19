@@ -74,10 +74,11 @@ Future<void> fillRequired(WidgetTester tester) async {
     'المبلغ (دينار أردني)': '10',
   };
   for (final e in values.entries) {
-    final label = ['العنوان التفصيلي'].contains(e.key)
-        ? '${e.key} (اختياري)'
-        : '${e.key} *';
-    final input = find.widgetWithText(TextFormField, label);
+    // The detailed address is required on a NEW order but optional when editing a
+    // legacy one, so accept either label.
+    final required = find.widgetWithText(TextFormField, '${e.key} *');
+    final optional = find.widgetWithText(TextFormField, '${e.key} (اختياري)');
+    final input = required.evaluate().isNotEmpty ? required : optional;
     await tester.ensureVisible(input);
     await tester.enterText(input, e.value);
   }
@@ -208,6 +209,61 @@ void main() {
     expect(created, isNotNull);
     expect(created!['pageId'], 'page_eleg');
     expect(created!['companyId'], 'comp_aramex');
+  });
+
+  testWidgets('a new order cannot be saved without a detailed address', (
+    tester,
+  ) async {
+    var creates = 0;
+    VelnixGateway.instance = VelnixGateway.forTesting((name, data) async {
+      switch (name) {
+        case 'listAllowedPages':
+          return _pages;
+        case 'listCompanies':
+          return {'items': _companies};
+        case 'getSettings':
+          // A preselected page isolates the address from the page requirement.
+          return {'organizationName': 'Velnix', 'defaultPageId': 'page_market'};
+        case 'createOrder':
+          creates++;
+          return {'id': 'new_1'};
+        case 'listOrderCreators':
+          return {'items': <dynamic>[]};
+      }
+      throw StateError('Unexpected call $name');
+    });
+    await tester.pumpWidget(app(LiveOrderForm(policy: gm(), onSaved: (_) {})));
+    await tester.pumpAndSettle();
+
+    // Fill every required field EXCEPT the detailed address.
+    const values = {
+      'اسم المستلم': 'عميل اختبار',
+      'رقم الهاتف': '0791234567',
+      'المنطقة': 'وسط',
+      'وصف محتويات الطلب': 'طرد',
+      'المبلغ (دينار أردني)': '10',
+    };
+    for (final e in values.entries) {
+      final input = find.widgetWithText(TextFormField, '${e.key} *');
+      await tester.ensureVisible(input);
+      await tester.enterText(input, e.value);
+    }
+    final city = find.byType(DropdownMenu<String>);
+    await tester.ensureVisible(city);
+    tester.widget<DropdownMenu<String>>(city).onSelected?.call('عمان');
+    await tester.pumpAndSettle();
+
+    // The detailed address is a required field on a new order, so the shipment
+    // always carries a complete Click address (never just «محافظة - منطقة»).
+    expect(
+      find.widgetWithText(TextFormField, 'العنوان التفصيلي *'),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(find.text('حفظ الطلب'));
+    await tester.tap(find.text('حفظ الطلب'));
+    await tester.pumpAndSettle();
+    expect(creates, 0);
+    expect(find.text('الحقل مطلوب'), findsOneWidget);
   });
 
   testWidgets('reopening a new order shows the defaults again', (tester) async {

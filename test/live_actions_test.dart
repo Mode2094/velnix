@@ -32,8 +32,7 @@ Future<void> fill(WidgetTester tester) async {
     'المبلغ (دينار أردني)': '١٢٫٣٤٥',
   };
   for (final entry in values.entries) {
-    final label =
-        ['هاتف إضافي', 'ملاحظات', 'العنوان التفصيلي'].contains(entry.key)
+    final label = ['هاتف إضافي', 'ملاحظات'].contains(entry.key)
         ? '${entry.key} (اختياري)'
         : '${entry.key} *';
     final input = find.widgetWithText(TextFormField, label);
