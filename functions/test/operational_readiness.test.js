@@ -70,10 +70,10 @@ test('project IAM read uses the pinned official human session and redacts unrela
  const calls=[],s=createGcloudSession({env:{},expectedAccount:owner,run:args=>{calls.push(args);return args[0]==='projects'?'{}':args[0]==='config'?'(unset)':owner;}});assert.deepEqual(s.readProjectIam(),{});const args=calls.at(-1);assert.equal(args[1],'get-iam-policy');assert.ok(args.includes('--account='+owner));assert.ok(args.includes('--billing-project='+project));
 });
 test('source manifest includes all 66 exports, existing schedulers, and deny-by-default rules; index normalization preserves real filters',()=>{
- assert.equal(plan.functions.length,66);assert.equal(plan.functions.filter(f=>f.kind==='onSchedule').length,2); assert.equal(plan.indexes.length,218);assert.equal(plan.bootstrapForbidden,true);
+ assert.equal(plan.functions.length,66);assert.equal(plan.functions.filter(f=>f.kind==='onSchedule').length,2); assert.equal(plan.indexes.length,234);assert.equal(plan.bootstrapForbidden,true);
   // Dashboard/company aggregates sum amountMinor, so every facet needs the
   // aggregated field indexed. These are the unfiltered facet shapes.
-  const facetFields=[['status'],['status','deliveryAccepted'],['shippingStatus'],['hasDelivery'],['hasDelivery','deliveryAccepted'],['hasDelivery','dispatchState'],['carrierDeletion.state']];
+  const facetFields=[['status'],['status','deliveryAccepted'],['shippingStatus'],['hasDelivery'],['hasDelivery','deliveryAccepted'],['hasDelivery','dispatchState'],['carrierDeletion.state'],['status','dispatchState'],['deliveryAccepted','shippingStatus']];
   for(const facet of facetFields){
     const normalized=[...facet,'amountMinor'].sort().join(',');
     assert.ok(plan.indexes.some(i=>i.collectionGroup==='orders'&&(i.fields||[]).map(f=>f.fieldPath).sort().join(',')===normalized),'missing aggregate index for '+normalized);
