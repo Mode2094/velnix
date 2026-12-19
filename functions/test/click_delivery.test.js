@@ -85,6 +85,31 @@ test('the Click address is sent complete, deduplicated and free of run-on punctu
   assert.throws(()=>setOrderBody({...base,city:'',area:'',address:''},creds),/invalid_click_receiver_address/);
   assert.throws(()=>setOrderBody({...base,city:'  ',area:'',address:' '},creds),/invalid_click_receiver_address/);
 });
+test('the address really leaves Velnix: the setorder wire body carries the complete Reciver_Address',async()=>{
+  // This is the proof the store asked for, one step PAST the payload builder: it
+  // captures the JSON that sendClickOrder actually serialises onto the wire.
+  received=null;
+  const sendCompany={...company,clickSendEnabled:true};
+  const transport=(url,options)=>{
+    assert.equal(url,CLICK_BASE+'/setorder');
+    assert.equal(options.method,'POST');
+    return fetch(local+new URL(url).pathname,options);
+  };
+  const order={id:'addrProof0000000000000001',orderNumber:'VNX-000486',customer:'عميل العنوان',phone:'0791234567',
+    city:'المفرق',area:'المفرق الخالدية',address:'شارع الملك حسين',description:'طرد',quantity:1,amountMinor:12345,
+    companyId:'comp_click'};
+  // The local fixture has no invented success schema, so an unconfirmed 2xx is
+  // ambiguous — but the request has already gone out, which is what we assert.
+  await assert.rejects(sendClickOrder(sendCompany,order,credentials,transport),/click_ambiguous_creation/);
+  assert.ok(received&&received.body, 'the setorder request must reach the transport');
+  // The exact bytes on the wire: a single complete address, governorate + area +
+  // detailed street, deduplicated — the value Click stores in its «العنوان».
+  assert.equal(received.body.Reciver_Address,'المفرق - الخالدية - شارع الملك حسين');
+  assert.ok(received.body.Reciver_Address.includes('المفرق'));
+  assert.ok(received.body.Reciver_Address.includes('الخالدية'));
+  assert.ok(received.body.Reciver_Address.includes('شارع الملك حسين'));
+  assert.equal(received.body.Client_Serial,'VNX-000486');
+});
 test('a custom clientSerial and the Firestore id are never sources of Client_Serial',()=>{
   const creds={User_Name:'u',User_Pass:'p'};
   const base={id:'0aBcDeFgHiJkLmNoPqRs',customer:'c',phone:'0779557077',city:'c',area:'a',address:'x',description:'d',quantity:1,amountMinor:1000};
