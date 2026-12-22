@@ -115,10 +115,13 @@ test('order types are stored and validated; unsupported values are refused',asyn
   await assert.rejects(invoke('createOrder','gm',{...orderBase,pageId:'page_a',orderType:'invented',requestKey:'order_type_invalid'}),{code:'invalid-argument'});
 });
 
-test('optional address and default quantity do not block Click-compatible creation',async()=>{
-  const noAddress=await invoke('createOrder','gm',{customer:'بلا عنوان',phone:'0791234567',city:'عمان',area:'وسط',description:'طرد',amount:'5.000',pageId:'page_a',requestKey:'optional_address_order'});
-  const doc=(await db.doc('orders/'+noAddress.id).get()).data();
-  assert.equal(doc.address,'');assert.equal(doc.quantity,1);
+test('a NEW order requires the detailed address; the default quantity stays 1',async()=>{
+  // The old "optional address" behaviour is gone: a NEW order must carry the
+  // street so the single Click Reciver_Address is never just «محافظة - منطقة».
+  await assert.rejects(invoke('createOrder','gm',{customer:'بلا عنوان',phone:'0791234567',city:'عمان',area:'وسط',description:'طرد',amount:'5.000',pageId:'page_a',requestKey:'optional_address_order'}),{code:'invalid-argument'});
+  const created=await invoke('createOrder','gm',{customer:'بعنوان',phone:'0791234567',city:'عمان',area:'وسط',address:'شارع',description:'طرد',amount:'5.000',pageId:'page_a',requestKey:'with_address_order_1'});
+  const doc=(await db.doc('orders/'+created.id).get()).data();
+  assert.equal(doc.address,'شارع');assert.equal(doc.quantity,1);
 });
 
 test('a delivery company can be chosen at creation without sending the shipment',async()=>{

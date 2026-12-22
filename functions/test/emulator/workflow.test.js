@@ -104,6 +104,16 @@ test('no permanent order-delete or Click-remove callable exists; rules deny dele
   assert.equal(functions.deleteOrder,undefined);assert.equal(functions.removeorder,undefined);
   // Actual SDK deletion denials for all five roles are exercised in rules.test.js.
 });
+test('a NEW order must carry the detailed address; the server refuses an empty one',async()=>{
+  // The createOrder path enforces the street (requireAddress), matching the
+  // client form, so a NEW shipment can never reach Click with only «محافظة - منطقة».
+  await assert.rejects(invoke('createOrder','gm',{...payload,address:'',requestKey:'no_address_0000001'}),{code:'invalid-argument'});
+  await assert.rejects(invoke('createOrder','gm',{...payload,address:'   ',requestKey:'blank_address_00001'}),{code:'invalid-argument'});
+  await assert.rejects(invoke('createOrder','gm',{...payload,address:'x'.repeat(241),requestKey:'long_address_000001'}),{code:'invalid-argument'});
+  const ok=await invoke('createOrder','gm',{...payload,address:'شارع الملك حسين',requestKey:'with_address_0000001'});
+  const rec=(await db.doc('orders/'+ok.id).get()).data();
+  assert.equal(rec.address,'شارع الملك حسين');
+});
 test('order creation cannot forge carrier status, identifiers or unverified financial fields',async()=>{
   // A client may now choose an existing, enabled company at creation, but may
   // still never forge status, tracking, Click ids or the amount.

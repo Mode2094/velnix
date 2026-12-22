@@ -66,16 +66,20 @@ function moneyMinor(value) {
   if (!Number.isFinite(n) || n < 0 || n > 1000000) throw new Error('invalid_amount');
   return Math.round(n * 1000);
 }
-function validateOrderFields(data, {legacyCity=null} = {}) {
+function validateOrderFields(data, {legacyCity=null, requireAddress=false} = {}) {
   const text = (key, max, required=true) => {
     const v = typeof data[key] === 'string' ? data[key].trim() : '';
     if (v.length > max || (required && !v)) throw new Error(`invalid_${key}`);
     return v;
   };
   const customer=text('customer',120), phone=text('phone',30), city=text('city',80),
-    // The detailed street address is optional per the client form; the shipper
-    // address is composed from city/area/address only when it is present.
-    area=text('area',120), address=text('address',240,false), description=text('description',500);
+    // A NEW order must carry the detailed street so the single Click
+    // `Reciver_Address` always states a complete location (governorate + area +
+    // street) and never just «محافظة - منطقة» — exactly the incomplete «العنوان»
+    // the store reported. Editing a legacy order that has no street stays
+    // possible: `requireAddress` is set true only by the createOrder path, never
+    // by updateOrder.
+    area=text('area',120), address=text('address',240,requireAddress), description=text('description',500);
   if(!JORDAN_CITIES.has(city) && city!==legacyCity) throw new Error('invalid_city');
   const extraPhone=text('extraPhone',30,false), note=text('note',600,false);
   // Quantity is hidden in the client form; the data field is retained for the

@@ -1,7 +1,13 @@
 {
   "generatedAtLocal": "2026-12-23",
-  "scope": "Read-only root-cause investigation: why the Click Delivery portal shows «إلى مدينة» (To city) and «المنطقة» (Area) EMPTY while «العنوان» (Address) is filled. No setorder, no removeorder, no shipment created, modified, cancelled or re-sent. No production order changed. No credential, cookie or customer contact data read or stored.",
+  "scope": "Read-only root-cause investigation: why the Click Delivery portal shows «إلى مدينة» (To city) and «المنطقة» (Area) EMPTY while «العنوان» (Address) is filled, plus an exhaustive check of every official/available Click API surface for a way to fill them automatically. No setorder, no removeorder, no shipment created, modified, cancelled or re-sent. No production order changed. No credential, cookie or customer contact data read or stored.",
   "question": "Can the Click API set the receiver city and area as separate fields (or codes), or do only the portal's manual dropdowns support them?",
+  "vendor": {
+    "platform_owner": "Vision Soft (فيجن سوفت) — نظام ادارة شركات الشحن والتوصيل",
+    "white_label_examples": ["admin.clickdelivery.org (Click Delivery)", "admin.2maexpress.com", "3mexpresseg.com", "admin.tardexpress.com", "flashexpress.org", "shipping.vision-soft.org"],
+    "public_api_documentation_found": false,
+    "note": "The Click Delivery portal is a Vision Soft white-label instance. Vision Soft publishes no public API documentation; the vendor-confirmed contract is the attached text file only."
+  },
   "official_contract_evidence": {
     "source_files": {
       "text": {
@@ -14,7 +20,8 @@
         "sha256": "5070b1e14c4a6831c29bfba3c2f13267ca821b1e895215c109ed9639b0925061",
         "requests_documented": ["getorder", "removeorder"],
         "setorder_present": false,
-        "response_examples": 0
+        "response_examples": 0,
+        "note": "Read in full (82 lines): the collection contains exactly two items, getorder and removeorder. No setorder request and no example responses."
       }
     },
     "setorder_fields": ["User_Name", "User_Pass", "Client_Serial", "Reciver_Name", "Reciver_Phone", "Reciver_Address", "Ord_Content", "Ord_Quantity", "Ord_Amt", "Ord_Note", "Is_Ord_Exchange", "Open_Shippment"],
@@ -28,13 +35,27 @@
     "city_or_area_codes_documented": false,
     "city_or_area_code_list_available_to_client": false
   },
+  "live_api_surface_probes_read_only": {
+    "method": "Plain curl requests that cannot create a shipment (empty or credential-less bodies only). No real setorder with valid payload/credentials was ever sent.",
+    "results": [
+      {"request": "POST /Client/setorder with body {}", "httpStatus": 400, "body": "{\"error\":{\"Message\":\"لم يتم تعيين مرجع السلسلة لمثيل سلسلة. اسم المعلمة: s\"}}", "meaning": "an empty body fails on a null string field before any order is built; no field list is disclosed"},
+      {"request": "POST /Client/setorder with body {\"User_Name\":\"\",\"User_Pass\":\"\"}", "httpStatus": 401, "body": "{\"error\":{\"Message\":\"بيانات مستخدم غير صحيحة\"}}", "meaning": "setorder validates credentials (401 invalid user data); a real send needs valid credentials and would create a shipment, so field discovery cannot be done safely"},
+      {"request": "GET /Client/setorder", "httpStatus": 405, "meaning": "POST is the only accepted method"},
+      {"request": "GET /Client/", "httpStatus": 404, "meaning": "no directory listing / API index is exposed on the /Client path"},
+      {"request": "POST /Client/getorder with body {}", "httpStatus": 401},
+      {"request": "POST /Client/removeorder with body {}", "httpStatus": 401}
+    ],
+    "new_endpoints_discovered": false,
+    "conclusion": "The public API surface exposes no city/area endpoint or field, and there is no safe way to enumerate undocumented fields without creating a real shipment."
+  },
   "velnix_send_path": {
     "builder": "functions/src/click_delivery.js setOrderBody()",
     "location_handling": "composeClickAddress(city, area, address) -> one cleaned Reciver_Address; refuses an empty result (invalid_click_receiver_address)",
     "extra_fields_added_by_builder": false,
     "city_or_area_mapping_in_code": false,
     "history_check": "git log -p over functions/src/click_delivery.js: no Ord_City / Ord_Area / City / Area / cityCode / areaCode / Ord_Region field has EVER appeared in the send path; only the free-text Reciver_Address changed over time",
-    "builder_sends": "the governorate, the area and the detailed street joined with ' - ', de-duplicated, governorate first"
+    "builder_sends": "the governorate, the area and the detailed street joined with ' - ', de-duplicated, governorate first",
+    "dispatch_snapshot": "functions/src/index.js dispatchOrder: snapshot={...o,id} carries city, area and address unchanged to sendClickOrder — no location field is dropped on the Velnix side"
   },
   "read_path": {
     "endpoint": "POST https://admin.clickdelivery.org/Client/getorder",
@@ -45,6 +66,11 @@
   },
   "portal_evidence": {
     "source": "docs/evidence/click-portal-inspection.json (2026-10-18, owner's authorized read-only session on client code 1603)",
+    "live_reinspection_this_round": {
+      "attempted": true,
+      "result": "not possible",
+      "reason": "No Click tab (and no Click session) was open in the owner's Chrome (only Gmail/ChatGPT tabs present), and Chrome's 'Allow JavaScript from Apple Events' setting is disabled (AppleScript returned OSStatus -1723). A live DOM inspection would require changing that browser security setting, which was not done. The recorded authorized inspection above is used instead."
+    },
     "addShipmentForm_location_controls": {
       "DDLCity": "إلى مدينة / To city — required",
       "DDLArea": "المنطقة / Area — required, dependent dropdown loaded by postback after the city",
@@ -54,6 +80,11 @@
     "areas_list_loaded_by_postback": true,
     "admin_config_sections_hidden_for_this_client": ["Cities", "Areas", "CodesCities"],
     "codes_warning": "the portal's numeric dropdown values are UI postback tokens, NOT confirmed API codes; no API code mapping is derived from them"
+  },
+  "manual_vs_api_comparison": {
+    "manual_portal_order": "city and area are chosen from the required DDLCity/DDLArea dropdowns, so the portal's «إلى مدينة»/«المنطقة» columns are stored for that order",
+    "api_created_order": "the API has no city/area field, so Click stores the free text in «العنوان» only and leaves «إلى مدينة»/«المنطقة» empty (as seen for VNX-000457)",
+    "conclusion": "The two columns are populated only through the portal's manual city/area dropdowns, never by the documented /Client/setorder contract."
   },
   "reported_shipment": {
     "orderNumber": "VNX-000457",
@@ -67,9 +98,20 @@
     "note": "created 2026-12-16, before the detailed address became required on a NEW order; it carried no street, so the whole location sent was «عمان - البقعة»",
     "read_method": "read-only Firestore query by orderNumber; no customer name, phone or credential read or stored"
   },
+  "velnix_side_fix_this_round": {
+    "proven_gap": "The client form required the detailed street on a NEW order, but the server's validateOrderFields accepted an empty address, so a stale/direct client could create a NEW order whose Click address is only «محافظة - منطقة».",
+    "fix": "validateOrderFields gained a requireAddress option (default false). createOrder passes requireAddress:true; updateOrder is unchanged, so editing a legacy order without a street stays possible.",
+    "files": ["functions/src/policy.js", "functions/src/index.js"],
+    "tests_added": [
+      "functions/test/policy.test.js: requireAddress requires a trimmed street on create, keeps it optional otherwise, and preserves the 240-char ceiling",
+      "functions/test/emulator/workflow.test.js: createOrder rejects an empty/blank/overlong street and stores a provided street"
+    ],
+    "no_legacy_order_disabled": true,
+    "no_behaviour_change_to_send_payload": true
+  },
   "newer_official_docs_found": false,
-  "conclusion": "The documented Click setorder API exposes exactly ONE location field (Reciver_Address, a free-text full address). It has no city field, no area field and no documented city/area codes. Therefore Velnix cannot populate the portal's «إلى مدينة»/«المنطقة» columns through the documented API: those columns are set only by the portal's own manual city/area dropdowns. Velnix already sends the full location inside Reciver_Address.",
-  "open_vendor_question": "Ask Click whether the /Client/ setorder API can accept the receiver city and area explicitly (field names and/or official code lists), or confirm that API-created shipments cannot have those columns filled and that only the portal UI supports them.",
+  "conclusion": "The documented Click setorder API exposes exactly ONE location field (Reciver_Address, a free-text full address). It has no city field, no area field and no documented city/area codes, and no such endpoint exists in the reachable public API surface. Therefore the portal's «إلى مدينة»/«المنطقة» columns are set only by the portal's own manual city/area dropdowns; a documented/authorized API cannot fill them. This is a contract limitation to confirm with the vendor, not a Velnix defect: Velnix already sends the full location inside Reciver_Address and drops no location field.",
+  "open_vendor_question": "Ask Click/Vision Soft whether the /Client/ setorder API can accept the receiver city and area explicitly (field names and/or official code lists), or confirm that API-created shipments cannot have those columns filled and that only the portal UI supports them.",
   "no_pii": true,
   "no_credentials": true
 }

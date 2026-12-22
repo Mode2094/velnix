@@ -803,7 +803,10 @@ async function resolveAllowedPageIds(raw){
 }
 exports.createOrder=callable(async req=>{
   const user=await requireAuth(req);if(!user.active)fail('permission-denied','الحساب معطل');
-  let fields;try{fields=validateOrderFields(req.data||{});}catch(e){return firebaseError(e);}
+  // A NEW order requires the detailed street (requireAddress), so the single
+  // Click `Reciver_Address` always states a complete location. Legacy orders are
+  // edited through updateOrder, which keeps the street optional.
+  let fields;try{fields=validateOrderFields(req.data||{},{requireAddress:true});}catch(e){return firebaseError(e);}
   // Final commercial contract: the client form has no quantity field and every
   // NEW order is a single parcel. Force 1 server-side instead of trusting the
   // payload; legacy orders keep their stored quantity (updateOrder preserves it).

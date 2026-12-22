@@ -32,6 +32,22 @@ test('unknown shipping states cannot be mapped',()=>{
   assert.deepEqual(safeStatusMap({'delivered':'delivered'}),{delivered:'delivered'});
   assert.throws(()=>safeStatusMap({'delivered':'super-admin'}));
 });
+test('the detailed address is required for a NEW order but stays optional when editing a legacy one',()=>{
+  const {validateOrderFields}=require('../src/policy');
+  const entry={customer:'محمد',phone:'0791234567',city:'عمان',area:'البقعة',description:'طرد',amount:'12.345'};
+  // Legacy edit (requireAddress not set): an empty street is accepted and preserved.
+  assert.equal(validateOrderFields({...entry}).address,'');
+  assert.equal(validateOrderFields({...entry,address:''}).address,'');
+  assert.equal(validateOrderFields({...entry,address:'   '}).address,'');
+  // NEW order (requireAddress:true): the street is mandatory and trimmed.
+  assert.equal(validateOrderFields({...entry,address:'  شارع الملك حسين  '},{requireAddress:true}).address,'شارع الملك حسين');
+  assert.throws(()=>validateOrderFields({...entry},{requireAddress:true}),/invalid_address/);
+  assert.throws(()=>validateOrderFields({...entry,address:''},{requireAddress:true}),/invalid_address/);
+  assert.throws(()=>validateOrderFields({...entry,address:'   '},{requireAddress:true}),/invalid_address/);
+  // The 240-character ceiling is unchanged in both modes.
+  assert.throws(()=>validateOrderFields({...entry,address:'x'.repeat(241)},{requireAddress:true}),/invalid_address/);
+  assert.throws(()=>validateOrderFields({...entry,address:'x'.repeat(241)}),/invalid_address/);
+});
 test('disabled member loses all permissions',()=>assert.equal(can({...users.gm,active:false},'manageEmployees'),false));
 test('Arabic numeral input is normalized for amounts and quantity, while phones require 10 English digits',()=>{
   const {validateOrderFields}=require('../src/policy');

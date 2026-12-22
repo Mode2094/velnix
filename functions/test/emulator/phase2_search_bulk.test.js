@@ -9,7 +9,7 @@ const {getAuth}=require('firebase-admin/auth');
 const db=getFirestore();
 const invoke=(name,id,data={})=>functions[name].run({auth:id?{uid:id,token:{email_verified:true,firebase:{sign_in_provider:'google.com'}}}:null,data});
 
-const base={city:'عمان',area:'خلدا',description:'طقم شرعي أسود',amount:'30',quantity:1,pageId:'p1'};
+const base={city:'عمان',area:'خلدا',address:'شارع',description:'طقم شرعي أسود',amount:'30',quantity:1,pageId:'p1'};
 
 before(async()=>{
   if(!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST))throw Error('loopback only');
