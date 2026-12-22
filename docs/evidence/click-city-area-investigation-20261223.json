@@ -1,0 +1,75 @@
+{
+  "generatedAtLocal": "2026-12-23",
+  "scope": "Read-only root-cause investigation: why the Click Delivery portal shows «إلى مدينة» (To city) and «المنطقة» (Area) EMPTY while «العنوان» (Address) is filled. No setorder, no removeorder, no shipment created, modified, cancelled or re-sent. No production order changed. No credential, cookie or customer contact data read or stored.",
+  "question": "Can the Click API set the receiver city and area as separate fields (or codes), or do only the portal's manual dropdowns support them?",
+  "official_contract_evidence": {
+    "source_files": {
+      "text": {
+        "filename": "clickdelivery api[1] (2).txt",
+        "sha256": "bc1c465ff57a5f67550fab43b8812217d380e260652c285a20a542c0af6f405f",
+        "content": "lines 2-19 (Arabic) and 23-40 (English): one setorder example each"
+      },
+      "postman": {
+        "filename": "ClickApi.postman_collection.json",
+        "sha256": "5070b1e14c4a6831c29bfba3c2f13267ca821b1e895215c109ed9639b0925061",
+        "requests_documented": ["getorder", "removeorder"],
+        "setorder_present": false,
+        "response_examples": 0
+      }
+    },
+    "setorder_fields": ["User_Name", "User_Pass", "Client_Serial", "Reciver_Name", "Reciver_Phone", "Reciver_Address", "Ord_Content", "Ord_Quantity", "Ord_Amt", "Ord_Note", "Is_Ord_Exchange", "Open_Shippment"],
+    "only_location_field": {
+      "name": "Reciver_Address",
+      "documented_as_ar": "عنوان المستلم شامل المنطقة والمدينة",
+      "documented_as_en": "full address"
+    },
+    "city_field_present": false,
+    "area_field_present": false,
+    "city_or_area_codes_documented": false,
+    "city_or_area_code_list_available_to_client": false
+  },
+  "velnix_send_path": {
+    "builder": "functions/src/click_delivery.js setOrderBody()",
+    "location_handling": "composeClickAddress(city, area, address) -> one cleaned Reciver_Address; refuses an empty result (invalid_click_receiver_address)",
+    "extra_fields_added_by_builder": false,
+    "city_or_area_mapping_in_code": false,
+    "history_check": "git log -p over functions/src/click_delivery.js: no Ord_City / Ord_Area / City / Area / cityCode / areaCode / Ord_Region field has EVER appeared in the send path; only the free-text Reciver_Address changed over time",
+    "builder_sends": "the governorate, the area and the detailed street joined with ' - ', de-duplicated, governorate first"
+  },
+  "read_path": {
+    "endpoint": "POST https://admin.clickdelivery.org/Client/getorder",
+    "response_location_fields_observed": [],
+    "observed_response_fields": ["result.Stat_App_Nm", "result.Status_Date", "result.Ord_Status_Note", "result.Ord_Amt_Duo", "result.Ord_Ship_Discount", "result.Ord_Will_Pay_Amt"],
+    "address_or_city_or_area_returned": false,
+    "evidence": "docs/evidence/click-getorder-verified-20261019.json"
+  },
+  "portal_evidence": {
+    "source": "docs/evidence/click-portal-inspection.json (2026-10-18, owner's authorized read-only session on client code 1603)",
+    "addShipmentForm_location_controls": {
+      "DDLCity": "إلى مدينة / To city — required",
+      "DDLArea": "المنطقة / Area — required, dependent dropdown loaded by postback after the city",
+      "Txt_Client_Address": "العنوان / Address — required"
+    },
+    "cities_list_present_in_portal": true,
+    "areas_list_loaded_by_postback": true,
+    "admin_config_sections_hidden_for_this_client": ["Cities", "Areas", "CodesCities"],
+    "codes_warning": "the portal's numeric dropdown values are UI postback tokens, NOT confirmed API codes; no API code mapping is derived from them"
+  },
+  "reported_shipment": {
+    "orderNumber": "VNX-000457",
+    "city": "عمان",
+    "area": "البقعة",
+    "detailedAddress": "",
+    "dispatchState": "sent",
+    "clickOrderRef": "VNX-000457",
+    "sent_Reciver_Address": "عمان - البقعة",
+    "portal_display": { "العنوان": "filled", "إلى مدينة": "empty", "المنطقة": "empty" },
+    "note": "created 2026-12-16, before the detailed address became required on a NEW order; it carried no street, so the whole location sent was «عمان - البقعة»",
+    "read_method": "read-only Firestore query by orderNumber; no customer name, phone or credential read or stored"
+  },
+  "newer_official_docs_found": false,
+  "conclusion": "The documented Click setorder API exposes exactly ONE location field (Reciver_Address, a free-text full address). It has no city field, no area field and no documented city/area codes. Therefore Velnix cannot populate the portal's «إلى مدينة»/«المنطقة» columns through the documented API: those columns are set only by the portal's own manual city/area dropdowns. Velnix already sends the full location inside Reciver_Address.",
+  "open_vendor_question": "Ask Click whether the /Client/ setorder API can accept the receiver city and area explicitly (field names and/or official code lists), or confirm that API-created shipments cannot have those columns filled and that only the portal UI supports them.",
+  "no_pii": true,
+  "no_credentials": true
+}

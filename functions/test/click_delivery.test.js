@@ -85,6 +85,33 @@ test('the Click address is sent complete, deduplicated and free of run-on punctu
   assert.throws(()=>setOrderBody({...base,city:'',area:'',address:''},creds),/invalid_click_receiver_address/);
   assert.throws(()=>setOrderBody({...base,city:'  ',area:'',address:' '},creds),/invalid_click_receiver_address/);
 });
+test('the reported governorate/area pair and every supported governorate reach the Click address intact',()=>{
+  const creds={User_Name:'u',User_Pass:'p'};
+  const base={id:'x',customer:'c',phone:'0779557077',description:'d',quantity:1,amountMinor:1000,orderNumber:'VNX-000457'};
+  const address=o=>setOrderBody({...base,...o},creds).Reciver_Address;
+  // The exact city/area of the reported shipment VNX-000457, WITH a street.
+  assert.equal(address({city:'عمان',area:'البقعة',address:'شارع الملك حسين'}),'عمان - البقعة - شارع الملك حسين');
+  // The same pair with no street is still complete: this is exactly what
+  // VNX-000457 transmitted before the detailed address became required.
+  assert.equal(address({city:'عمان',area:'البقعة'}),'عمان - البقعة');
+  // Orthography variance is tolerated: shadda and ta-marbuta/ha forms of the
+  // same governorate are recognised as one repeated part (never doubled).
+  assert.equal(address({city:'عمّان',area:'عمان البقعة'}),'عمان - البقعة');
+  assert.equal(address({city:'الطفيلة',area:'الطفيله'}),'الطفيلة');
+  // Every governorate Velnix accepts is carried VERBATIM as the leading part,
+  // exactly once, even when the free-text area repeats it, and the street is
+  // never lost. 'عمّان' is normalised (its shadda is stripped) before comparison.
+  const governorates=['عمان','عمّان','إربد','الزرقاء','البلقاء','المفرق','جرش','عجلون','مادبا','الكرك','الطفيلة','معان','العقبة','الأغوار الشمالية','الأغوار الجنوبية'];
+  for(const city of governorates){
+    const out=address({city,area:`${city} منطقة`,address:'شارع 1'});
+    const parts=out.split(' - ');
+    assert.equal(parts[0],city.replace(/[\u064b-\u0652]/g,''),`${city}: governorate must lead the address, got ${out}`);
+    assert.equal(parts[1],'منطقة',`${city}: the repeated governorate is stated once, got ${out}`);
+    assert.equal(parts[2],'شارع 1',`${city}: the detailed street is never lost, got ${out}`);
+  }
+  // The merchant code is the official order number, byte for byte.
+  assert.equal(setOrderBody({...base,city:'عمان',area:'البقعة'},creds).Client_Serial,'VNX-000457');
+});
 test('the address really leaves Velnix: the setorder wire body carries the complete Reciver_Address',async()=>{
   // This is the proof the store asked for, one step PAST the payload builder: it
   // captures the JSON that sendClickOrder actually serialises onto the wire.
