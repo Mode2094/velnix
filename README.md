@@ -82,3 +82,7 @@ flutter test
 | `scripts`           | أدوات البناء والتحقق                       |
 | `config`            | نماذج إعداد عامة (بدون قيم فعلية)          |
 | `docs`              | التوثيق                                   |
+
+---
+
+**Case study:** https://engmohammad.com/work/velnix/
